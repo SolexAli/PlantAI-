@@ -1,0 +1,165 @@
+# Demo plant definition (the "semantic layer" for the mock data).
+#
+# Everything plant-specific lives in this file, not in the Python code.
+# All names and tags here are invented. At work this file is replaced by the
+# real semantic layer that Ali builds (it never goes into the repo).
+#
+# Structure:  Asset > Attribute > Tag > Properties
+#   sim:   the variable name the simulator uses for this attribute.
+#          Only demo/simulate.py reads it. The app ignores it.
+#   lag_min on a link = minutes for material to travel from one asset to the next.
+
+plant:
+  name: Demo Compaction Circuit
+  timezone: UTC            # plant local time used for shifts and day/night
+  history:
+    start: "2022-12-01"
+    end: "2026-12-01"      # exclusive
+    interval: 1min
+
+assets:
+  - id: EL101
+    name: Feed Elevator
+    type: bucket_elevator
+    nicknames: [feed elevator, bucket elevator, elevator, EL101]
+    attributes:
+      - name: Motor Amps
+        tag: DEMO.EL101.AMPS
+        sim: elevator_amps
+        unit: A
+        normal_range: [50, 64]
+        description: Elevator drive motor current. Rises with total load (fresh feed + recycle).
+
+  - id: GT201
+    name: Gate 1
+    type: diverter_gate
+    nicknames: [gate 1, gate one, GT201]
+    attributes:
+      - name: State
+        tag: DEMO.GT201.STATE
+        sim: gate1_state
+        unit: state
+        states: {0: "OFF", 1: "ON"}
+        description: Gate position indication. ON = feed is sent to Compactor 1.
+
+  - id: GT202
+    name: Gate 2
+    type: diverter_gate
+    nicknames: [gate 2, gate two, GT202]
+    attributes:
+      - name: State
+        tag: DEMO.GT202.STATE
+        sim: gate2_state
+        unit: state
+        states: {0: "OFF", 1: "ON"}
+        description: Gate position indication. ON = feed is sent to Compactor 2.
+
+  - id: CP301
+    name: Compactor 1
+    type: roll_compactor
+    nicknames: [compactor 1, comp 1, C1, CP301]
+    attributes:
+      - name: Motor Amps
+        tag: DEMO.CP301.AMPS
+        sim: comp1_amps
+        unit: A
+        normal_range: [90, 125]
+        trip_high: 160          # interlock stops the compactor above this
+        description: Roll drive motor current.
+      - name: Pressure
+        tag: DEMO.CP301.PRES
+        sim: comp1_pressure
+        unit: bar
+        normal_range: [105, 115]
+        description: Hydraulic roll pressure.
+      - name: Temperature
+        tag: DEMO.CP301.TEMP
+        sim: comp1_temp
+        unit: degC
+        normal_range: [30, 65]
+        description: Roll bearing temperature. Follows amps slowly and the ambient temperature.
+      - name: Gap
+        tag: DEMO.CP301.GAP
+        sim: comp1_gap
+        unit: mm
+        normal_range: [11, 14]
+        description: Roll gap. Opens with more feed or less pressure, and grows as rolls wear.
+
+  - id: CP302
+    name: Compactor 2
+    type: roll_compactor
+    nicknames: [compactor 2, comp 2, C2, CP302]
+    attributes:
+      - name: Motor Amps
+        tag: DEMO.CP302.AMPS
+        sim: comp2_amps
+        unit: A
+        normal_range: [90, 125]
+        trip_high: 160
+        description: Roll drive motor current.
+      - name: Pressure
+        tag: DEMO.CP302.PRES
+        sim: comp2_pressure
+        unit: bar
+        normal_range: [105, 115]
+        description: Hydraulic roll pressure.
+      - name: Temperature
+        tag: DEMO.CP302.TEMP
+        sim: comp2_temp
+        unit: degC
+        normal_range: [30, 65]
+        description: Roll bearing temperature.
+      - name: Gap
+        tag: DEMO.CP302.GAP
+        sim: comp2_gap
+        unit: mm
+        normal_range: [11, 14]
+        description: Roll gap.
+
+  - id: SC401
+    name: Screen
+    type: double_deck_screen
+    nicknames: [screen, the screen, SC401]
+    attributes:
+      - name: Motor Load
+        tag: DEMO.SC401.LOAD
+        sim: screen_load
+        unit: "%"
+        normal_range: [55, 70]
+        description: Screen drive motor load. Rises with feed and with a blinded (clogged) deck.
+
+  - id: WB501
+    name: Overs Weighbelt
+    type: weighbelt
+    nicknames: [overs, overs belt, overs weighbelt, WB501]
+    attributes:
+      - name: TpH
+        tag: DEMO.WB501.TPH
+        sim: overs_tph
+        unit: t/h
+        normal_range: [7, 12]
+        description: Oversize material from the screen top deck.
+
+  - id: WB502
+    name: Product Weighbelt
+    type: weighbelt
+    nicknames: [product, product belt, final product, product weighbelt, WB502]
+    attributes:
+      - name: TpH
+        tag: DEMO.WB502.TPH
+        sim: product_tph
+        unit: t/h
+        normal_range: [45, 56]
+        description: Final product (mids) from the screen.
+
+# Directed material links. stream = what kind of material flows on the link.
+links:
+  - {from: EL101, to: GT201, stream: feed,      lag_min: 0}
+  - {from: EL101, to: GT202, stream: feed,      lag_min: 0}
+  - {from: GT201, to: CP301, stream: feed,      lag_min: 1}
+  - {from: GT202, to: CP302, stream: feed,      lag_min: 1}
+  - {from: CP301, to: SC401, stream: compacted, lag_min: 2}
+  - {from: CP302, to: SC401, stream: compacted, lag_min: 2}
+  - {from: SC401, to: WB501, stream: overs,     lag_min: 3}
+  - {from: SC401, to: WB502, stream: mids,      lag_min: 4}
+  - {from: SC401, to: EL101, stream: unders,    lag_min: 5, recycle: true}

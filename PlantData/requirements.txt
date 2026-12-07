@@ -1,0 +1,7 @@
+numpy
+pandas>=2.0
+pyarrow
+pyyaml
+matplotlib
+# at work only:
+# PIconnect

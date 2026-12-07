@@ -1,0 +1,81 @@
+# Settings for the simulator: normal operation and the planted "hiccups".
+# Change the numbers and run  python demo/simulate.py  again.
+# The same seed always gives exactly the same data and event log.
+
+seed: 42
+
+normal_operation:
+  fresh_feed_tph: 60          # new material entering the circuit
+  unders_fraction: 0.33       # share of screen feed that is recycled when all is healthy
+  overs_fraction: 0.10
+  pressure_bar: 110
+  gap_mm: 12.0
+  single_compactor_feed_cut: 0.60   # operators cut feed to 60% when only one compactor runs
+  night_feed_factor: 0.97           # night shift runs a little slower
+  crew_feed_factor: {A: 1.00, B: 0.98, C: 1.04, D: 0.97}   # crew C runs harder
+  shift_start_hour: 6               # 12-hour shifts, 06:00-18:00 and 18:00-06:00
+  roll_wear_mm_per_quarter: [1.5, 3.5]  # gap creeps up between roll changes
+
+# Planted events. per_year = how many on average; durations are [min, max].
+scenarios:
+  planned_shutdown:            # whole circuit down; both compactors get new rolls
+    every_days: 91
+    duration_h: [24, 48]
+
+  plant_trip:                  # power dip or upstream stop, whole circuit stops
+    per_year: 6
+    duration_min: [15, 90]
+
+  compactor_amps_trip:         # Ali: amps spike, interlock stops the compactor
+    per_year: 5
+    spike_min: [3, 8]          # how long the amps climb before the trip
+    peak_amps: [165, 185]
+    down_min: [20, 150]
+
+  compaction_loss:             # Ali: rolls lose grip slowly, more recycle, product flat
+    per_year: 2
+    ramp_days: [20, 42]
+    extra_unders: [0.18, 0.28] # extra unders fraction on that compactor at the worst point
+    repair_h: [8, 12]          # compactor stopped for a roll change at the end
+
+  hydraulic_pressure_loss:     # pressure slowly drops on one compactor, gap opens
+    per_year: 2
+    ramp_h: [24, 96]
+    pressure_factor: [0.70, 0.80]
+    repair_h: [2, 4]
+
+  screen_blinding:             # bottom deck clogs, unders go to product, recycle drops
+    per_year: 3
+    ramp_h: [8, 36]
+    blinded_fraction: [0.40, 0.60]
+    cleaning_h: [1, 2]
+
+  torn_top_deck:               # overs fall through to product
+    per_year: 1
+    duration_h: [24, 72]
+    repair_h: [3, 5]
+
+  gate_stuck:                  # gate shows ON but is really closed
+    per_year: 2
+    duration_h: [2, 8]
+
+  feed_rate_campaign:          # planned higher feed for a while
+    per_year: 2
+    duration_days: [7, 21]
+    feed_factor: [1.08, 1.15]
+
+  weighbelt_calibration_drift: # a belt scale slowly reads high, then is recalibrated
+    per_year: 1
+    duration_days: [28, 56]
+    end_factor: [1.08, 1.15]
+
+  sensor_flatline:             # a tag freezes at one value
+    per_year: 3
+    duration_h: [2, 12]
+    tags: [product_tph, overs_tph, comp1_temp, comp2_temp, elevator_amps]
+
+  sensor_bad_values:           # a tag returns no data (I/O timeout)
+    per_year: 6
+    duration_min: [10, 360]
+    tags: [elevator_amps, comp1_amps, comp2_amps, comp1_pressure, comp2_pressure,
+           comp1_gap, comp2_gap, screen_load, overs_tph, product_tph]

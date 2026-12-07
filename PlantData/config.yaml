@@ -1,0 +1,12 @@
+# Which data source the app uses.
+#   mock = simulated history in data/ (home)
+#   pi   = real PI server through PIconnect (work)
+source: mock
+timezone: UTC
+
+mock:
+  data_dir: data
+  now:            # leave empty: "now" (*) = end of the mock history
+
+pi:
+  server:         # empty = default PI server of the laptop

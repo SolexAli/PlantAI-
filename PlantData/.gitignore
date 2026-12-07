@@ -1,0 +1,3 @@
+# Generated mock data: regenerate with  python demo/simulate.py
+data/
+__pycache__/
