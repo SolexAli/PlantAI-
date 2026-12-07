@@ -63,6 +63,12 @@ for (const e of EXAMPLES) { const b = document.createElement("button"); b.textCo
 fetch("/api/info").then(r => r.json()).then(i =>
   document.getElementById("meta").textContent = `${i.plant} · model ${i.model} · data up to ${i.now.slice(0,16)}`);
 
+// tiny markdown: escape HTML, then **bold** and `code`
+function md(text) {
+  const esc = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return esc.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>");
+}
+
 function add(cls, text) {
   const m = document.createElement("div"); m.className = "msg " + cls;
   const b = document.createElement("div"); b.className = "bubble"; b.textContent = text;
@@ -78,7 +84,7 @@ async function ask() {
                                         body: JSON.stringify({message: text})});
     const out = await r.json();
     if (!r.ok) { b.textContent = out.error; b.classList.add("err"); return; }
-    b.textContent = out.answer;
+    b.innerHTML = md(out.answer);
     for (const png of out.charts) {
       const img = document.createElement("img"); img.className = "chart"; img.src = "data:image/png;base64," + png;
       b.appendChild(img);

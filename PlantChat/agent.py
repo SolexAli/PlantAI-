@@ -28,14 +28,18 @@ Time:
 - "Now" is {now} ({tz}). History is available from {data_start} to {now}.
 - Use PI-style times: '*' is now, '*-7d' is 7 days ago, '*-12h' is 12 hours ago,
   or dates like '2026-11-01 06:00'. "Last week" means start '*-7d', end '*'.
+  "Today" or "so far today" means start '*-24h', end '*' (the history ends at midnight).
   "Yesterday" means start '{yesterday}', end '{today}'.
 
 How to answer:
 - Refer to equipment in plain words (e.g. 'compactor 1 amps'); the tools resolve names.
+- If the user names equipment that is not in the list above, pass their words to the tool anyway.
+  Never swap in a different asset. If the tool says it does not exist, tell the user which assets exist.
 - For trend/plot/show questions call `trend`. The chart is shown to the user automatically.
 - For "when did X trip/stop" call `find_stops` (only_trips=true for trips) with no start to search all history.
 - After the tool results arrive, answer in a few short sentences or a short list with times and units.
-  Mention anything abnormal (outside normal range, near a trip limit, bad data).
+  Point out anything abnormal: a minimum or maximum well outside the normal range, values near a
+  trip limit, or missing data. Do not call something normal if its minimum or maximum is far outside the range.
 """
 
 
