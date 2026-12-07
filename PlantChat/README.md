@@ -17,7 +17,8 @@ question ──► LLM (Qwen3 8B in Ollama) ──► tool call (JSON) ──►
 2. Pull the model (about 5 GB, fits on an 8 GB GPU): `ollama pull qwen3:8b`
 3. Make sure the mock data exists: `python PlantData\demo\simulate.py`
 
-No extra Python packages are needed beyond `PlantData/requirements.txt`.
+4. Install the desktop-window package: `.venv\Scripts\pip install -r PlantChatequirements.txt`
+   (pywebview, which uses the Edge WebView2 runtime built into Windows 11).
 
 ## Run
 
@@ -55,7 +56,8 @@ code. Times use PI syntax (`*`, `*-7d`) or dates.
 | `agent.py` | The chat loop: system prompt, schema checks on every tool call, errors fed back to the model |
 | `plant.py` | Loads the semantic layer and resolves names to tags |
 | `tools.py` | The function blocks and their JSON schemas |
-| `app.py`, `static/index.html` | Standard-library web server and the chat page |
+| `app.py`, `static/index.html` | Local web server, the desktop window (pywebview) and the chat page |
+| `PlantChat.cmd` | Double-click launcher without a console window |
 | `test_plantchat.py` | Tests without the LLM: name resolution, trips vs the planted ground truth, the loop with a fake model |
 
 ## Trying another model

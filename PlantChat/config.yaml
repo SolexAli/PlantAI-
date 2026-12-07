@@ -15,3 +15,9 @@ llm:
 web:
   host: 127.0.0.1            # only this PC can open the chat
   port: 8765
+
+window:
+  width: 560
+  height: 820
+  on_top: false              # true = keep the chat above other windows
+  dark: true                 # colour behind the page while it loads

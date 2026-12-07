@@ -63,6 +63,7 @@ class Toolbox:
     def __init__(self, plant, source):
         self.plant = plant
         self.src = source
+        self.theme = "light"   # the chat window sets "dark" so charts match it
 
     # -- argument checks ------------------------------------------------------
     def _times(self, start, end, default_start="*-1d"):
@@ -110,6 +111,11 @@ class Toolbox:
             out["normal_range"] = [lo, hi]
             out["percent_time_above_normal"] = _round(100 * (s > hi).mean(), 1)
             out["percent_time_below_normal"] = _round(100 * (s < lo).mean(), 1)
+            span = hi - lo
+            if s.max() > hi:
+                out["maximum_above_normal_by"] = f"{_round(s.max() - hi, 1)} {a.unit} ({_round(100 * (s.max() - hi) / span)}% of the normal span)"
+            if s.min() < lo:
+                out["minimum_below_normal_by"] = f"{_round(lo - s.min(), 1)} {a.unit} ({_round(100 * (lo - s.min()) / span)}% of the normal span)"
         if a.trip_high is not None:
             out["trip_limit"] = a.trip_high
             out["minutes_above_trip_limit"] = int((s > a.trip_high).sum() * self._step_minutes(s))
@@ -136,31 +142,42 @@ class Toolbox:
 
         # one panel per unit so different scales don't squash each other
         units = list(dict.fromkeys(sig.attribute.unit for sig in sigs))
-        fig, axes = plt.subplots(len(units), 1, figsize=(10, 2.6 * len(units) + 0.6),
-                                 sharex=True, squeeze=False)
-        for ax, unit in zip(axes[:, 0], units):
-            limits_drawn = set()
-            for sig in [x for x in sigs if x.attribute.unit == unit]:
-                ser = data[sig.label]
-                ax.plot(ser.index, ser.values, lw=1, label=sig.label,
-                        drawstyle="steps-post" if sig.attribute.states else "default")
-                a = sig.attribute
-                if a.normal_range and len([x for x in sigs if x.attribute.unit == unit]) == 1:
-                    ax.axhspan(*a.normal_range, color="tab:green", alpha=0.08, label="normal range")
-                if a.trip_high is not None and a.trip_high not in limits_drawn:
-                    limits_drawn.add(a.trip_high)
-                    ax.axhline(a.trip_high, color="tab:red", ls="--", lw=0.8, label=f"trip {a.trip_high} {unit}")
-                if a.states:
-                    ax.set_yticks([int(k) for k in a.states], [str(v) for v in a.states.values()])
-            ax.set_ylabel(unit)
-            ax.grid(alpha=0.3)
-            ax.legend(loc="upper left", fontsize=8)
-        axes[0, 0].set_title(f"{_fmt_time(s)}  to  {_fmt_time(e)}   ({step} interpolated)", fontsize=9)
-        axes[-1, 0].xaxis.set_major_formatter(mdates.ConciseDateFormatter(mdates.AutoDateLocator()))
-        fig.tight_layout()
-        buf = io.BytesIO()
-        fig.savefig(buf, format="png", dpi=110)
-        plt.close(fig)
+        dark = self.theme == "dark"
+        style = {"figure.facecolor": "#24252a", "axes.facecolor": "#24252a", "savefig.facecolor": "#24252a",
+                 "text.color": "#d8d9dd", "axes.labelcolor": "#d8d9dd", "xtick.color": "#9b9da5",
+                 "ytick.color": "#9b9da5", "axes.edgecolor": "#45474f", "grid.color": "#5a5d66",
+                 "legend.facecolor": "#2d2f35", "legend.edgecolor": "#45474f",
+                 "axes.prop_cycle": plt.cycler(color=["#6b9dff", "#f2a65a", "#5ccf9a", "#e879a6", "#b48cff", "#e8d36b"])
+                 } if dark else {"axes.prop_cycle": plt.cycler(color=["#3d7bfd", "#e8833a", "#22a06b", "#d6457f", "#8a5cff", "#b8a000"])}
+        with plt.rc_context(style):   # everything drawn inside picks up the theme
+            fig, axes = plt.subplots(len(units), 1, figsize=(8, 2.4 * len(units) + 0.5),
+                                     sharex=True, squeeze=False)
+            for ax in axes[:, 0]:
+                for side in ("top", "right"):
+                    ax.spines[side].set_visible(False)
+            for ax, unit in zip(axes[:, 0], units):
+                limits_drawn = set()
+                for sig in [x for x in sigs if x.attribute.unit == unit]:
+                    ser = data[sig.label]
+                    ax.plot(ser.index, ser.values, lw=1, label=sig.label,
+                            drawstyle="steps-post" if sig.attribute.states else "default")
+                    a = sig.attribute
+                    if a.normal_range and len([x for x in sigs if x.attribute.unit == unit]) == 1:
+                        ax.axhspan(*a.normal_range, color="tab:green", alpha=0.08, label="normal range")
+                    if a.trip_high is not None and a.trip_high not in limits_drawn:
+                        limits_drawn.add(a.trip_high)
+                        ax.axhline(a.trip_high, color="tab:red", ls="--", lw=0.8, label=f"trip {a.trip_high} {unit}")
+                    if a.states:
+                        ax.set_yticks([int(k) for k in a.states], [str(v) for v in a.states.values()])
+                ax.set_ylabel(unit)
+                ax.grid(alpha=0.3)
+                ax.legend(loc="upper left", fontsize=8)
+            axes[0, 0].set_title(f"{_fmt_time(s)}  to  {_fmt_time(e)}   ({step} interpolated)", fontsize=9)
+            axes[-1, 0].xaxis.set_major_formatter(mdates.ConciseDateFormatter(mdates.AutoDateLocator()))
+            fig.tight_layout()
+            buf = io.BytesIO()
+            fig.savefig(buf, format="png", dpi=130, facecolor=fig.get_facecolor())
+            plt.close(fig)
 
         result = {
             "period": f"{_fmt_time(s)} to {_fmt_time(e)}",

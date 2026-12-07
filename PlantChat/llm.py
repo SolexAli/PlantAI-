@@ -52,6 +52,10 @@ class OllamaLLM:
             raise LLMError(f"Model {self.model!r} is not pulled yet. Run: ollama pull {self.model}  "
                            f"(installed: {names or 'none'})")
 
+    def warmup(self):
+        """Load the model into memory now (an empty request makes Ollama load it)."""
+        self._post("/api/generate", {"model": self.model, "keep_alive": "30m", "options": {"num_ctx": self.num_ctx}})
+
     def chat(self, messages, tools=None):
         body = {
             "model": self.model,
