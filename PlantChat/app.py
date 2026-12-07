@@ -4,6 +4,11 @@ PlantChat: a local chat window over plant data.
     python PlantChat/app.py                 # opens the chat in its own desktop window
     python PlantChat/app.py --browser       # or in the web browser instead
     python PlantChat/app.py --ask "when did compactor 2 trip?"   # one question in the terminal
+    python PlantChat/app.py --builder       # open the Plant model builder (the semantic layer)
+    python PlantChat/app.py --plant PlantData/local/plant.yaml   # use another plant model file
+
+Settings are in config.yaml. A config.local.yaml next to it (not in git) overrides
+any of them, e.g. plant_file for the real plant model at work.
 
 The page is served by a small standard-library web server; pywebview shows it in a native window.
 """
@@ -22,8 +27,24 @@ HERE = Path(__file__).resolve().parent
 import yaml  # noqa: E402
 
 
-def build(config_path=HERE / "config.yaml"):
-    cfg = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))
+def _merge(base, extra):
+    for k, v in (extra or {}).items():
+        base[k] = _merge(base.get(k, {}), v) if isinstance(v, dict) and isinstance(base.get(k), dict) else v
+    return base
+
+
+def load_config(config_path=HERE / "config.yaml"):
+    """config.yaml, with config.local.yaml (kept out of git) on top."""
+    config_path = Path(config_path)
+    cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    local = config_path.with_name("config.local.yaml")
+    if local.exists():
+        _merge(cfg, yaml.safe_load(local.read_text(encoding="utf-8")))
+    return cfg
+
+
+def build(config_path=HERE / "config.yaml", plant_file=None):
+    cfg = load_config(config_path)
     ds_config = (Path(config_path).parent / cfg["datasource_config"]).resolve()
     sys.path.insert(0, str(ds_config.parent))  # the folder that holds the datasource package
     sys.path.insert(0, str(HERE))
@@ -33,16 +54,27 @@ def build(config_path=HERE / "config.yaml"):
     from plant import Plant
     from tools import Toolbox
 
-    plant = Plant((Path(config_path).parent / cfg["plant_file"]).resolve())
+    plant_path = Path(plant_file).resolve() if plant_file else (Path(config_path).parent / cfg["plant_file"]).resolve()
+    if not plant_path.exists():
+        raise SystemExit(f"Plant model file not found: {plant_path}\n"
+                         f"Set plant_file in config.yaml or config.local.yaml, or pass --plant.")
+    plant = Plant(plant_path)
+    plant.mtime = plant_path.stat().st_mtime
     toolbox = Toolbox(plant, get_source(ds_config))
     llm = make_llm(cfg["llm"])
     return cfg, Agent(llm, toolbox), llm
+
+
+def _plant_module():
+    import plant
+    return plant
 
 
 class Handler(BaseHTTPRequestHandler):
     agent = None
     llm_status = "ready"
     lock = threading.Lock()
+    open_window = staticmethod(lambda which: None)  # set in main(): opens the builder in a desktop window
 
     def log_message(self, fmt, *args):  # keep the terminal quiet
         pass
@@ -55,10 +87,69 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    # -- plant model (builder) ------------------------------------------------------
+    def _known_tags(self, tags):
+        """The subset of tags that exist in the data source (one search per tag; fine for mock and PI)."""
+        src, found = self.agent.tb.src, set()
+        all_tags = getattr(src, "tags", None)  # the mock source has the full list in memory
+        if all_tags is not None:
+            return set(all_tags) & set(tags)
+        for t in tags:
+            try:
+                if src.search(t):
+                    found.add(t)
+            except Exception:
+                pass
+        return found
+
+    def _model_reply(self, model, problems=None):
+        pm = _plant_module()
+        return {"path": str(self.agent.tb.plant.path), "model": model,
+                "problems": problems if problems is not None else pm.check(model), "roles": pm.ROLES}
+
+    def _reload_plant(self, force=False):
+        """Use the plant file as it is on disk now (it may have been saved by a builder in another window)."""
+        pm, plant = _plant_module(), self.agent.tb.plant
+        try:
+            mtime = plant.path.stat().st_mtime
+        except OSError:
+            return
+        if force or mtime != getattr(plant, "mtime", None):
+            new = pm.Plant(plant.path)
+            new.mtime = mtime
+            self.agent.tb.plant = new
+            # new system prompt (names, links, notes); the conversation so far is kept
+            self.agent.messages[0] = {"role": "system", "content": self.agent.system_prompt()}
+
+    def _tags_in(self, model):
+        pm = _plant_module()
+        return {x["tag"] for a in model.get("assets", []) for x in pm.merged_attributes(model, a) if x.get("tag")}
+
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
+        path, _, query = self.path.partition("?")
+        if path in ("/", "/index.html"):
             self._send(200, (HERE / "static" / "index.html").read_bytes(), "text/html; charset=utf-8")
-        elif self.path == "/api/info":
+        elif path == "/builder":
+            self._send(200, (HERE / "static" / "builder.html").read_bytes(), "text/html; charset=utf-8")
+        elif path == "/api/model":
+            pm = _plant_module()
+            try:
+                model = pm.load_model(self.agent.tb.plant.path)
+            except Exception as exc:
+                self._send(500, {"error": f"Could not read {self.agent.tb.plant.path}: {exc}"})
+                return
+            self._send(200, self._model_reply(model))
+        elif path == "/api/tags":
+            from urllib.parse import parse_qs
+            q = (parse_qs(query).get("q") or [""])[0].strip()
+            pattern = q if "*" in q or "?" in q else f"*{q}*"
+            try:
+                tags = self.agent.tb.src.search(pattern)[:50] if len(q) >= 2 else []
+            except Exception as exc:
+                self._send(500, {"error": str(exc)})
+                return
+            self._send(200, {"tags": tags})
+        elif path == "/api/info":
             plant = self.agent.tb.plant
             self._send(200, {"plant": plant.name, "model": self.agent.llm.model,
                              "now": str(self.agent.tb.src.now()), "status": self.llm_status})
@@ -68,7 +159,30 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length", 0))
         body = json.loads(self.rfile.read(length) or b"{}")
-        if self.path == "/api/reset":
+        if self.path in ("/api/model/check", "/api/model/save"):
+            pm = _plant_module()
+            model = pm.migrate(body.get("model") or {})
+            tags = self._tags_in(model)
+            problems = pm.check(model, self._known_tags(tags) if body.get("check_tags") else None)
+            if self.path.endswith("/check"):
+                self._send(200, self._model_reply(model, problems))
+                return
+            if any(p["level"] == "error" for p in problems):
+                self._send(400, {**self._model_reply(model, problems), "error": "Fix the errors before saving."})
+                return
+            path = self.agent.tb.plant.path
+            try:
+                pm.save_model(path, model)
+                with self.lock:  # the chatbot uses the new model from the next question on
+                    self._reload_plant(force=True)
+            except Exception as exc:
+                self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
+                return
+            self._send(200, {**self._model_reply(pm.load_model(path), problems), "saved": True})
+        elif self.path == "/api/open-builder":
+            Handler.open_window("builder")
+            self._send(200, {"ok": True})
+        elif self.path == "/api/reset":
             with self.lock:
                 self.agent.reset()
             self._send(200, {"ok": True})
@@ -79,6 +193,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 with self.lock:
+                    self._reload_plant()
                     self.agent.tb.theme = "dark" if body.get("theme") == "dark" else "light"
                     out = self.agent.ask(question)
             except Exception as exc:
@@ -123,9 +238,11 @@ def main():
     parser.add_argument("--ask", help="ask one question in the terminal instead of opening the window")
     parser.add_argument("--browser", action="store_true", help="open in the web browser instead of a desktop window")
     parser.add_argument("--no-window", action="store_true", help="only run the server")
+    parser.add_argument("--builder", action="store_true", help="open the Plant model builder instead of the chat")
+    parser.add_argument("--plant", help="plant model file to use instead of plant_file in config.yaml")
     args = parser.parse_args()
 
-    cfg, agent, llm = build()
+    cfg, agent, llm = build(plant_file=args.plant)
 
     if args.ask:
         try:
@@ -143,9 +260,11 @@ def main():
     server, url = start_server(agent, cfg["web"]["host"], cfg["web"]["port"])
     print(f"PlantChat running at {url}  (model {llm.model}). Close the window or press Ctrl+C to stop.")
 
+    page = url + ("/builder" if args.builder else "")
     if args.browser or args.no_window:
+        Handler.open_window = staticmethod(lambda which: webbrowser.open(f"{url}/{which}"))
         if args.browser:
-            webbrowser.open(url)
+            webbrowser.open(page)
         try:
             threading.Event().wait()
         except KeyboardInterrupt:
@@ -154,9 +273,25 @@ def main():
 
     import webview  # pywebview: a native window around the same page (Edge WebView2 on Windows)
     win = cfg.get("window", {})
-    webview.create_window("PlantChat", url, width=win.get("width", 560), height=win.get("height", 820),
-                          min_size=(420, 560), on_top=win.get("on_top", False),
-                          background_color="#1a1b1e" if win.get("dark", True) else "#f7f7f5")
+    bg = "#1a1b1e" if win.get("dark", True) else "#f7f7f5"
+    builders = []
+
+    def open_builder(_which="builder"):
+        live = [w for w in builders if w in webview.windows]
+        if live:  # already open: bring it forward
+            live[0].restore()
+            live[0].show()
+            return
+        builders.append(webview.create_window("Plant model", f"{url}/builder", width=1320, height=840,
+                                              min_size=(900, 600), background_color=bg))
+
+    Handler.open_window = staticmethod(open_builder)
+    if args.builder:
+        builders.append(webview.create_window("Plant model", page, width=1320, height=840,
+                                              min_size=(900, 600), background_color=bg))
+    else:
+        webview.create_window("PlantChat", url, width=win.get("width", 560), height=win.get("height", 820),
+                              min_size=(420, 560), on_top=win.get("on_top", False), background_color=bg)
     webview.start()
     server.shutdown()
 

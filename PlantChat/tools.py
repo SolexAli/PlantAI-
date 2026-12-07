@@ -210,6 +210,8 @@ class Toolbox:
         if a is None:
             raise ToolError(f"No asset matches {asset!r}. Known assets: {self.plant.asset_names()}")
         attr = a.primary()
+        if attr is None:
+            raise ToolError(f"{a.name} has no tags assigned in the plant model yet.")
         default_start = getattr(self.src, "data_start", None) or "*-30d"
         s, e = self._times(start, end, default_start)
         ser = self.src.interpolated_values(attr.tag, s, e, "1min")
@@ -256,7 +258,7 @@ class Toolbox:
             if other is asset:
                 continue
             attr = other.primary()
-            if attr.states or not attr.normal_range:
+            if attr is None or attr.states or not attr.normal_range:
                 continue
             val = self.src.interpolated_values(attr.tag, t, t + pd.Timedelta("1min"), "1min").iloc[0]
             if pd.isna(val) or val > 0.2 * attr.normal_range[0]:

@@ -1,6 +1,9 @@
 # PlantChat settings. Paths are relative to this file.
 
-# The data source config (mock at home, PI at work) and the plant's semantic layer.
+# The data source config (mock at home, PI at work) and the plant's semantic layer
+# (the plant model file the builder edits). At work, don't change this file: put the
+# real paths in config.local.yaml next to it (kept out of git), for example
+#     plant_file: ../PlantData/local/plant.yaml
 datasource_config: ../PlantData/config.yaml
 plant_file: ../PlantData/demo/plant.yaml
 

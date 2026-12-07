@@ -7,6 +7,7 @@ PlantData/data/events.csv, and the agent loop with a scripted fake LLM.
 
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -41,6 +42,62 @@ class TestResolve(unittest.TestCase):
             PLANT.resolve("crusher amps")
         with self.assertRaises(ResolveError):
             PLANT.resolve("compactor 1 vibration")
+
+
+class TestModelFile(unittest.TestCase):
+    """The plant model file the builder edits: old format migration, checks, save and reload."""
+
+    def test_old_flat_format_still_loads(self):
+        import yaml
+        from plant import load_model, migrate
+        flat = {"plant": {"name": "X"}, "assets": [
+            {"id": "P1", "name": "Pump 1", "type": "pump", "nicknames": ["p1"],
+             "attributes": [{"name": "Amps", "tag": "T.P1.A", "unit": "A", "normal_range": [1, 2]}]},
+            {"id": "P2", "name": "Pump 2", "type": "pump",
+             "attributes": [{"name": "Amps", "tag": "T.P2.A", "unit": "A", "normal_range": [3, 4]}]}],
+            "links": [{"from": "P1", "to": "P2"}]}
+        m = migrate(flat)
+        self.assertEqual([t["id"] for t in m["templates"]], ["pump"])
+        self.assertEqual(m["assets"][1]["attributes"][0]["normal_range"], [3, 4])  # kept as an override
+        self.assertNotIn("normal_range", m["assets"][0]["attributes"][0])            # same as the template
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "flat.yaml"
+            path.write_text(yaml.safe_dump(flat), encoding="utf-8")
+            p = Plant(path)
+            self.assertEqual(p.resolve("pump 2 amps").attribute.normal_range, [3, 4])
+            self.assertEqual(load_model(path)["format"], 2)
+
+    def test_save_round_trip(self):
+        from plant import check, load_model, save_model
+        m = load_model(HERE.parent / "PlantData" / "demo" / "plant.yaml")
+        self.assertEqual(check(m), [])
+        m["assets"].append({"id": "CP303", "name": "Compactor 3", "template": "roll_compactor", "nicknames": ["C3"],
+                            "attributes": [{"name": "Gap", "tag": "DEMO.CP303.GAP"}], "_tmp": 1})
+        m["templates"][1]["attributes"][0]["states"] = {"0": "OFF", "1": "ON"}  # as JSON from the builder
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "plant.yaml"
+            save_model(path, m)
+            p = Plant(path)
+            self.assertEqual(p.resolve("C3 roll gap").tag, "DEMO.CP303.GAP")
+            self.assertEqual(p.resolve("gate 1").attribute.states, {0: "OFF", 1: "ON"})
+            self.assertNotIn("_tmp", path.read_text(encoding="utf-8"))
+            warnings = [x["text"] for x in check(load_model(path))]
+            self.assertTrue(any("no tag for Motor Amps" in w for w in warnings))
+
+    def test_check_finds_errors(self):
+        from plant import check, load_model
+        m = load_model(HERE.parent / "PlantData" / "demo" / "plant.yaml")
+        m["assets"][1]["nicknames"].append("comp 1")              # same name on two assets
+        m["links"].append({"from": "CP301", "to": "NOPE"})      # link to a missing asset
+        levels = {(x["level"], x["where"]) for x in check(m, known_tags=set())}
+        self.assertIn(("error", f"link:{len(m['links']) - 1}"), levels)
+        self.assertIn(("warning", "asset:GT201"), levels)
+
+    def test_template_nickname_and_running_role(self):
+        self.assertEqual(PLANT.resolve("the elevator").tag, "DEMO.EL101.AMPS")  # template nickname, one asset
+        self.assertEqual(PLANT.find_asset("compactor"), None)                    # two compactors: ambiguous
+        self.assertEqual(PLANT.find_asset("compactor 2").primary().tag, "DEMO.CP302.AMPS")
+        self.assertIn("Known relationships", PLANT.catalog())
 
 
 @unittest.skipUnless(EVENTS.exists(), "run PlantData/demo/simulate.py first")

@@ -1,15 +1,31 @@
 """
-The plant's semantic layer (plant.yaml) and name resolution.
+The plant's semantic layer (the plant model file) and name resolution.
 
 The chatbot never hardcodes plant names. Everything it knows about assets,
 attributes, tags, units and limits comes from the plant file named in
-config.yaml. At work that file is swapped for the real semantic layer.
+config.yaml. At work that file is swapped for the real semantic layer, which
+is built in the Plant model builder and never goes into the repo.
+
+File format (format: 2), the same file the builder loads and saves:
+
+    plant:      name, timezone, tag_prefix, ...
+    templates:  equipment types. Each has nicknames and attributes
+                (name, unit, role, normal_range, trip_high, states, nicknames, tag_suffix, description)
+    assets:     instances of a template: id, name, nicknames, location, notes, pos,
+                and per attribute the tag (plus optional overrides of the template values)
+    links:      directed material links: from, to, stream, lag_min, recycle, note
+    notes:      known relationships in plain words, given to the model as background
+
+The old flat format (attributes written out in full on every asset, no
+templates) still loads: migrate() turns it into format 2.
 
 Resolution is done here in plain Python, not by the LLM:
     plant.resolve("compactor 1 amps")  -> Signal(asset=Compactor 1, attribute=Motor Amps)
 """
 
+import copy
 import re
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -27,6 +43,13 @@ GENERIC_SYNONYMS = {
     "state": ["state", "status", "position", "on", "off", "open", "closed"],
 }
 
+# What an attribute is for. "running" marks the signal that says whether the asset is running.
+ROLES = ["running", "process", "state", "quality", "setpoint"]
+
+# Fields an asset may override per attribute; everything else comes from the template.
+TEMPLATE_ATTR_FIELDS = ["name", "unit", "role", "normal_range", "trip_high", "states",
+                        "nicknames", "tag_suffix", "description"]
+
 
 def _norm(text):
     return re.sub(r"\s+", " ", str(text).lower().strip())
@@ -35,6 +58,19 @@ def _norm(text):
 def _contains_word(haystack, needle):
     """True if needle appears in haystack as whole word(s)."""
     return re.search(rf"(?<![\w]){re.escape(needle)}(?![\w])", haystack) is not None
+
+
+def _states(raw):
+    """{0: 'OFF'} with int keys, whether the file (or JSON from the builder) used int or str keys."""
+    if not raw:
+        return None
+    out = {}
+    for k, v in raw.items():
+        try:
+            out[int(k)] = str(v)
+        except (TypeError, ValueError):
+            out[k] = str(v)
+    return out
 
 
 @dataclass
@@ -46,10 +82,13 @@ class Attribute:
     normal_range: list = None
     trip_high: float = None
     states: dict = None
+    role: str = ""
+    nicknames: list = field(default_factory=list)
 
     def keywords(self):
         words = {_norm(self.name), _norm(self.unit), _norm(self.tag.split(".")[-1])}
         words |= {_norm(w) for w in self.name.split()}
+        words |= {_norm(n) for n in self.nicknames}
         for group in GENERIC_SYNONYMS.values():
             if words & {_norm(g) for g in group}:
                 words |= {_norm(g) for g in group}
@@ -64,17 +103,24 @@ class Asset:
     type: str = ""
     nicknames: list = field(default_factory=list)
     attributes: list = field(default_factory=list)
+    type_name: str = ""
+    type_nicknames: list = field(default_factory=list)
+    location: str = ""
+    notes: str = ""
 
     def names(self):
-        return {_norm(n) for n in [self.name, self.id, *self.nicknames]}
+        return {_norm(n) for n in [self.name, self.id, *self.nicknames] if n}
 
     def primary(self):
-        """The attribute that best says whether the asset is running."""
+        """The attribute that best says whether the asset is running (None if no tags are assigned)."""
+        for a in self.attributes:
+            if a.role == "running":
+                return a
         for kw in ("amps", "load", "tph", "state"):
             for a in self.attributes:
                 if kw in a.keywords():
                     return a
-        return self.attributes[0]
+        return self.attributes[0] if self.attributes else None
 
 
 @dataclass
@@ -95,36 +141,260 @@ class ResolveError(ValueError):
     pass
 
 
+# ---------------------------------------------------------------------------
+# The model file: load, migrate, check, save (used by Plant and the builder)
+# ---------------------------------------------------------------------------
+
+def _slug(text):
+    return re.sub(r"[^a-z0-9]+", "_", str(text).lower()).strip("_") or "type"
+
+
+def migrate(raw):
+    """Turn the old flat format into format 2 (templates + instances). Format 2 is returned as is."""
+    raw = copy.deepcopy(raw or {})
+    if raw.get("format") == 2 or "templates" in raw:
+        raw.setdefault("format", 2)
+        for key, default in (("plant", {}), ("templates", []), ("assets", []), ("links", []), ("notes", "")):
+            raw.setdefault(key, default)
+        return raw
+
+    templates, by_id = [], {}
+    for asset in raw.get("assets", []):
+        tid = _slug(asset.get("type") or asset.get("name"))
+        if tid not in by_id:
+            by_id[tid] = {"id": tid, "name": tid.replace("_", " ").title(), "nicknames": [],
+                          "description": "", "attributes": []}
+            templates.append(by_id[tid])
+        tpl = by_id[tid]
+        new_attrs = []
+        for att in asset.get("attributes", []):
+            t_att = next((x for x in tpl["attributes"] if x["name"] == att["name"]), None)
+            if t_att is None:  # first asset of this type defines the template attribute
+                t_att = {k: att[k] for k in TEMPLATE_ATTR_FIELDS if k in att}
+                tpl["attributes"].append(t_att)
+            inst = {"name": att["name"], "tag": att.get("tag", "")}
+            for k, v in att.items():  # keep the simulator's 'sim' and anything that differs from the template
+                if k not in ("name", "tag") and t_att.get(k) != v:
+                    inst[k] = v
+            new_attrs.append(inst)
+        asset["template"] = tid
+        asset.pop("type", None)
+        asset["attributes"] = new_attrs
+    return {"format": 2, "plant": raw.get("plant", {}), "templates": templates,
+            "assets": raw.get("assets", []), "links": raw.get("links", []), "notes": raw.get("notes", "")}
+
+
+def load_model(path):
+    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    return migrate(raw)
+
+
+def merged_attributes(model, asset):
+    """The asset's attributes: template values with the asset's tag and overrides on top.
+
+    Returns a list of dicts. Attributes the asset has that its template does not
+    (an old file, or a template attribute that was removed) come last.
+    """
+    tpl = next((t for t in model.get("templates", []) if t.get("id") == asset.get("template")), None)
+    own = {a.get("name"): a for a in asset.get("attributes", []) or []}
+    out = []
+    for t_att in (tpl or {}).get("attributes", []) or []:
+        merged = dict(t_att)
+        merged.update({k: v for k, v in own.pop(t_att.get("name"), {}).items() if v not in (None, "", [])})
+        out.append(merged)
+    out.extend(dict(a, orphan=bool(tpl)) for a in own.values())
+    return out
+
+
+def check(model, known_tags=None):
+    """Problems in a model. Each is {'level': 'error'|'warning', 'where': ..., 'text': ...}.
+
+    Errors stop a save (the chatbot could not use the file); warnings do not.
+    known_tags: optional set of tag names that exist in the data source.
+    """
+    problems = []
+
+    def add(level, where, text):
+        problems.append({"level": level, "where": where, "text": text})
+
+    tpl_ids = set()
+    for t in model.get("templates", []):
+        tid = t.get("id")
+        if not tid:
+            add("error", "templates", f"Template {t.get('name')!r} has no id.")
+        elif tid in tpl_ids:
+            add("error", f"template:{tid}", f"Two templates have the id {tid!r}.")
+        tpl_ids.add(tid)
+        names = [a.get("name") for a in t.get("attributes", [])]
+        for n in {n for n in names if names.count(n) > 1}:
+            add("error", f"template:{tid}", f"{t.get('name')} has two attributes called {n!r}.")
+        if any(not n for n in names):
+            add("error", f"template:{tid}", f"{t.get('name')} has an attribute without a name.")
+
+    asset_ids, owner = set(), {}
+    for a in model.get("assets", []):
+        aid, where = a.get("id"), f"asset:{a.get('id')}"
+        if not aid:
+            add("error", "assets", f"Asset {a.get('name')!r} has no id.")
+        elif aid in asset_ids:
+            add("error", where, f"Two assets have the id {aid!r}.")
+        asset_ids.add(aid)
+        if not a.get("name"):
+            add("error", where, f"Asset {aid} has no main name.")
+        if a.get("template") and a.get("template") not in tpl_ids:
+            add("error", where, f"{a.get('name')} uses template {a.get('template')!r}, which does not exist.")
+        for nick in {_norm(n) for n in [a.get("name"), aid, *(a.get("nicknames") or [])] if n}:
+            if nick in owner and owner[nick] != a.get("name"):
+                add("warning", where, f"The name {nick!r} is used by both {owner[nick]} and {a.get('name')}; "
+                                      f"the chatbot can't tell them apart.")
+            owner.setdefault(nick, a.get("name"))
+        attrs = merged_attributes(model, a)
+        missing = [x.get("name") for x in attrs if not x.get("tag")]
+        if missing:
+            add("warning", where, f"{a.get('name')}: no tag for {', '.join(missing)} (the chatbot skips these).")
+        for x in attrs:
+            if x.get("orphan"):
+                add("warning", where, f"{a.get('name')}: {x.get('name')!r} is not in its template any more.")
+            if known_tags is not None and x.get("tag") and x["tag"] not in known_tags:
+                add("warning", where, f"{a.get('name')} {x.get('name')}: tag {x['tag']} not found in the data source.")
+
+    for i, link in enumerate(model.get("links", [])):
+        for end in ("from", "to"):
+            if link.get(end) not in asset_ids:
+                add("error", f"link:{i}", f"A link {end} {link.get(end)!r} points to an asset that does not exist.")
+        if link.get("from") == link.get("to"):
+            add("error", f"link:{i}", f"A link goes from {link.get('from')} to itself.")
+    return problems
+
+
+HEADER = """\
+# Plant model (the semantic layer). Edited with the Plant model builder in PlantChat;
+# hand edits are fine too. Format 2:
+#   templates: equipment types with their attributes (unit, role, normal range, nicknames)
+#   assets:    instances of a template, with main name, nicknames and a tag per attribute
+#   links:     directed material links between assets (stream, lag in minutes)
+#   notes:     known relationships, given to the chatbot as background
+"""
+
+
+def _clean(obj):
+    """Drop empty values so the saved file stays short and readable."""
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if str(k).startswith("_"):  # the builder's own working flags
+                continue
+            v = _clean(v)
+            if v in (None, "", [], {}) and k not in ("from", "to"):
+                continue
+            out[k] = v
+        return out
+    if isinstance(obj, list):
+        return [_clean(v) for v in obj]
+    return obj
+
+
+class _Dumper(yaml.SafeDumper):
+    pass
+
+
+def _represent_list(dumper, data):
+    # short lists of plain values on one line: [a, b, c]
+    flow = all(isinstance(x, (str, int, float)) for x in data) and len(data) <= 12
+    return dumper.represent_sequence("tag:yaml.org,2002:seq", data, flow_style=flow)
+
+
+def _represent_str(dumper, data):
+    style = "|" if "\n" in data else None
+    return dumper.represent_scalar("tag:yaml.org,2002:str", data, style=style)
+
+
+def _represent_dict(dumper, data):
+    # a link on one line: {from: A, to: B, stream: feed, lag_min: 1}
+    flow = "from" in data and "to" in data and all(isinstance(v, (str, int, float, bool)) for v in data.values())
+    return dumper.represent_mapping("tag:yaml.org,2002:map", data, flow_style=flow)
+
+
+_Dumper.add_representer(list, _represent_list)
+_Dumper.add_representer(dict, _represent_dict)
+_Dumper.add_representer(str, _represent_str)
+
+
+def save_model(path, model):
+    """Write the model, keeping the previous file as <name>.bak."""
+    path = Path(path)
+    model = _clean(migrate(model))
+    for a in model.get("assets", []):
+        for x in a.get("attributes", []):
+            x.pop("orphan", None)
+    for x in [x for t in model.get("templates", []) for x in t.get("attributes", [])] +              [x for a in model.get("assets", []) for x in a.get("attributes", [])]:
+        if x.get("states"):
+            x["states"] = _states(x["states"])  # JSON from the builder turns 0: into "0":
+    text = HEADER + "\n" + yaml.dump(model, Dumper=_Dumper, sort_keys=False, allow_unicode=True, width=110)
+    yaml.safe_load(text)  # never write a file that would not load back
+    if path.exists():
+        shutil.copy2(path, path.with_name(path.name + ".bak"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+# ---------------------------------------------------------------------------
+# What the chatbot uses
+# ---------------------------------------------------------------------------
+
 class Plant:
     def __init__(self, path):
         self.path = Path(path)
-        raw = yaml.safe_load(self.path.read_text(encoding="utf-8"))
-        self.name = raw.get("plant", {}).get("name", "Plant")
-        self.timezone = raw.get("plant", {}).get("timezone", "UTC")
+        self.model = load_model(self.path)
+        info = self.model.get("plant", {}) or {}
+        self.name = info.get("name", "Plant")
+        self.timezone = info.get("timezone", "UTC")
+        self.notes = (self.model.get("notes") or "").strip()
+        templates = {t.get("id"): t for t in self.model.get("templates", [])}
         self.assets = []
-        for a in raw["assets"]:
+        for a in self.model.get("assets", []):
+            tpl = templates.get(a.get("template"), {})
             attrs = [
                 Attribute(
-                    name=x["name"], tag=x["tag"], unit=x.get("unit", ""),
-                    description=x.get("description", ""), normal_range=x.get("normal_range"),
-                    trip_high=x.get("trip_high"), states=x.get("states"),
+                    name=x["name"], tag=x["tag"], unit=x.get("unit", "") or "",
+                    description=x.get("description", "") or "", normal_range=x.get("normal_range") or None,
+                    trip_high=x.get("trip_high"), states=_states(x.get("states")),
+                    role=x.get("role", "") or "", nicknames=x.get("nicknames") or [],
                 )
-                for x in a.get("attributes", [])
+                for x in merged_attributes(self.model, a) if x.get("tag") and x.get("name")
             ]
-            self.assets.append(Asset(id=a["id"], name=a["name"], type=a.get("type", ""),
-                                     nicknames=a.get("nicknames", []), attributes=attrs))
-        self.links = raw.get("links", [])
+            self.assets.append(Asset(
+                id=a["id"], name=a.get("name") or a["id"], type=a.get("template") or a.get("type", ""),
+                nicknames=a.get("nicknames") or [], attributes=attrs,
+                type_name=tpl.get("name", ""), type_nicknames=tpl.get("nicknames") or [],
+                location=a.get("location", "") or "", notes=a.get("notes", "") or ""))
+        by_id = {a.id: a for a in self.assets}
+        self.links = [l for l in self.model.get("links", []) if l.get("from") in by_id and l.get("to") in by_id]
 
     # -- lookup ----------------------------------------------------------------
     def find_asset(self, text):
-        """Best asset for free text: the longest nickname that appears in it."""
+        """Best asset for free text: the longest nickname that appears in it.
+
+        If no asset name matches, a template nickname ('the weighbelt') is used
+        when exactly one asset has that template.
+        """
         text = _norm(text)
         best, best_len = None, 0
         for asset in self.assets:
             for nick in asset.names():
                 if _contains_word(text, nick) and len(nick) > best_len:
                     best, best_len = asset, len(nick)
-        return best
+        if best is not None:
+            return best
+        for asset in self.assets:
+            type_names = {_norm(n) for n in [asset.type_name, *asset.type_nicknames] if n}
+            if any(_contains_word(text, n) for n in type_names):
+                same = [a for a in self.assets if a.type == asset.type]
+                if len(same) == 1:
+                    return asset
+        return None
 
     def resolve(self, text, attribute=None):
         """Turn 'compactor 1 amps' (or asset='compactor 1', attribute='amps') into a Signal."""
@@ -137,10 +407,13 @@ class Plant:
         asset = self.find_asset(full)
         if asset is None:
             raise ResolveError(f"No asset matches {text!r}. Known assets: {self.asset_names()}")
+        if not asset.attributes:
+            raise ResolveError(f"{asset.name} has no tags assigned in the plant model yet.")
         if len(asset.attributes) == 1:
             return Signal(asset, asset.attributes[0])
         rest = full
-        for nick in sorted(asset.names(), key=len, reverse=True):
+        names = asset.names() | {_norm(n) for n in [asset.type_name, *asset.type_nicknames] if n}
+        for nick in sorted(names, key=len, reverse=True):
             rest = re.sub(rf"(?<![\w]){re.escape(nick)}(?![\w])", " ", rest)
         rest = _norm(rest)
         scored = []
@@ -163,7 +436,22 @@ class Plant:
         """Short text listing of the plant for the LLM's system prompt (names only, no data)."""
         lines = []
         for a in self.assets:
-            attrs = ", ".join(f"{x.name} [{x.unit}]" for x in a.attributes)
-            nicks = ", ".join(a.nicknames)
-            lines.append(f"- {a.name} ({a.type}; also called: {nicks}): {attrs}")
+            attrs = ", ".join(f"{x.name} [{x.unit}]" for x in a.attributes) or "no tags yet"
+            nicks = ", ".join(n for n in a.nicknames if _norm(n) != _norm(a.name))
+            kind = a.type_name or a.type
+            also = f"; also called: {nicks}" if nicks else ""
+            line = f"- {a.name} ({kind}{also}): {attrs}"
+            if a.notes:
+                line += f". Note: {a.notes.strip()}"
+            lines.append(line)
+        if self.links:
+            name = {a.id: a.name for a in self.assets}
+            flow = []
+            for l in self.links:
+                extra = ", ".join(x for x in (l.get("stream"), f"{l['lag_min']} min" if l.get("lag_min") else "",
+                                              "recycle" if l.get("recycle") else "") if x)
+                flow.append(f"{name[l['from']]} -> {name[l['to']]}" + (f" ({extra})" if extra else ""))
+            lines.append("Material flow: " + "; ".join(flow) + ".")
+        if self.notes:
+            lines.append("Known relationships:\n" + "\n".join(f"  {n}" for n in self.notes.splitlines() if n.strip()))
         return "\n".join(lines)
