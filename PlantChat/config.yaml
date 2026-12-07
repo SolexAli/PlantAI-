@@ -1,0 +1,17 @@
+# PlantChat settings. Paths are relative to this file.
+
+# The data source config (mock at home, PI at work) and the plant's semantic layer.
+datasource_config: ../PlantData/config.yaml
+plant_file: ../PlantData/demo/plant.yaml
+
+llm:
+  provider: ollama
+  model: qwen3:8b            # any Ollama model with tool calling, e.g. llama3.1:8b, qwen3:14b
+  url: http://localhost:11434
+  temperature: 0.2
+  think: false               # true = Qwen3 reasons before answering (slower, sometimes better)
+  num_ctx: 8192
+
+web:
+  host: 127.0.0.1            # only this PC can open the chat
+  port: 8765
