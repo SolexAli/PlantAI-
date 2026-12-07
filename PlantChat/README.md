@@ -16,17 +16,20 @@ question ──► LLM (Qwen3 8B in Ollama) ──► tool call (JSON) ──►
 1. Install Ollama: `winget install Ollama.Ollama` (or https://ollama.com/download).
 2. Pull the model (about 5 GB, fits on an 8 GB GPU): `ollama pull qwen3:8b`
 3. Make sure the mock data exists: `python PlantData\demo\simulate.py`
-
-4. Install the desktop-window package: `.venv\Scripts\pip install -r PlantChatequirements.txt`
+4. Install the desktop-window package: `.venv\Scripts\pip install -r PlantChat\requirements.txt`
    (pywebview, which uses the Edge WebView2 runtime built into Windows 11).
 
 ## Run
+
+Double-click `PlantChat\PlantChat.cmd`, or:
 
 ```powershell
 .venv\Scripts\python.exe PlantChat\app.py
 ```
 
-This opens http://127.0.0.1:8765. Or ask one question in the terminal:
+This opens the chat in its own desktop window, light or dark to match Windows. The model
+starts loading as soon as the window opens (the dot at the top turns green when it's ready).
+`--browser` opens the same page in the web browser instead. Or ask one question in the terminal:
 
 ```powershell
 .venv\Scripts\python.exe PlantChat\app.py --ask "when did compactor 2 trip?"
