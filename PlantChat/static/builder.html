@@ -80,7 +80,7 @@
   #viewport.panning { cursor: grabbing; }
   #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
   #wires { position: absolute; left: 0; top: 0; overflow: visible; width: 1px; height: 1px; }
-  .wire { fill: none; stroke: var(--faint); stroke-width: 1.8; }
+  .wire { fill: none; stroke: var(--faint); stroke-width: 1.8; stroke-linejoin: miter; }
   .wire.recycle { stroke-dasharray: 6 5; }
   .wire-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; }
   .wire-g.sel .wire { stroke: var(--accent); stroke-width: 2.4; }
@@ -141,7 +141,6 @@
 </head>
 <body>
 <div class="top">
-  <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M10 6.5h4a2.5 2.5 0 0 1 2.5 2.5v5"/></svg></div>
   <div class="title">Plant model</div>
   <div class="path" id="path">loading…</div>
   <button class="badge" id="probs" title="Show problems"><i></i><span>checking…</span></button>
@@ -348,14 +347,34 @@ function tileBox(id) {
   const a = assetById(id), el = document.querySelector(`.tile[data-id="${CSS.escape(id)}"]`);
   return a && {x: a.pos[0], y: a.pos[1], w: TILE_W, h: el ? el.offsetHeight : 60};
 }
-function wirePath(s, t) {
-  const sx = s.x + s.w, sy = s.y + PORT_Y, tx = t.x, ty = t.y + PORT_Y;
-  if (tx > sx + 30) {
-    const c = Math.max(40, (tx - sx) / 2);
-    return {d: `M${sx},${sy} C${sx + c},${sy} ${tx - c},${ty} ${tx},${ty}`, lx: (sx + tx) / 2, ly: (sy + ty) / 2 - 6};
+// Links are drawn as straight lines with right-angle bends (like a flowsheet), not curves.
+const STUB = 24;   // how far a link runs straight out of a port before it may turn
+function orthoPoints(sx, sy, tx, ty, s, t) {
+  if (tx >= sx + 2 * STUB) {                       // target to the right: out, across at the middle, in
+    if (Math.abs(ty - sy) < 1) return [[sx, sy], [tx, ty]];
+    const mx = Math.round((sx + tx) / 2);
+    return [[sx, sy], [mx, sy], [mx, ty], [tx, ty]];
   }
-  const low = Math.max(s.y + s.h, t.y + t.h) + 36, mid = (sx + tx) / 2;   // backwards (recycle): route underneath
-  return {d: `M${sx},${sy} C${sx + 70},${sy} ${sx + 70},${low} ${mid},${low} S${tx - 70},${ty} ${tx},${ty}`, lx: mid, ly: low - 6};
+  // target to the left or overlapping (e.g. a recycle): out, down below every tile in the way, back, up, in
+  const x0 = tx - STUB, x1 = sx + STUB;
+  let low = Math.max(s.y + s.h, t ? t.y + t.h : ty);
+  const boxes = model.assets.map(a => tileBox(a.id)).filter(b => b.x < x1 && b.x + b.w > x0);
+  for (let moved = true; moved;) {          // push the run down until it clears every tile it would cross
+    moved = false;
+    for (const b of boxes) if (b.y < low + 30 && b.y + b.h > low) { low = b.y + b.h; moved = true; }
+  }
+  low += 30;
+  return [[sx, sy], [sx + STUB, sy], [sx + STUB, low], [tx - STUB, low], [tx - STUB, ty], [tx, ty]];
+}
+function polyline(pts) { return "M" + pts.map(p => p.join(",")).join(" L"); }
+function wirePath(s, t) {
+  const pts = orthoPoints(s.x + s.w, s.y + PORT_Y, t.x, t.y + PORT_Y, s, t);
+  let best = null;                                  // label goes above the longest horizontal run
+  for (let i = 1; i < pts.length; i++) {
+    const [a, b] = [pts[i - 1], pts[i]];
+    if (a[1] === b[1] && (!best || Math.abs(b[0] - a[0]) > best.len)) best = {len: Math.abs(b[0] - a[0]), x: (a[0] + b[0]) / 2, y: a[1]};
+  }
+  return {d: polyline(pts), lx: best.x, ly: best.y - 6};
 }
 function renderWires() {
   const g = $("wireg"); g.innerHTML = "";
@@ -394,7 +413,7 @@ function portDown(e, a) {
   const s = tileBox(a.id), sx = s.x + s.w, sy = s.y + PORT_Y; let over = null;
   const move = ev => {
     const p = toWorld(ev.clientX, ev.clientY);
-    $("temp").setAttribute("d", `M${sx},${sy} C${sx + 60},${sy} ${p.x - 60},${p.y} ${p.x},${p.y}`);
+    $("temp").setAttribute("d", polyline(orthoPoints(sx, sy, p.x, p.y, s, null)));
     const el = document.elementFromPoint(ev.clientX, ev.clientY)?.closest(".tile");
     if (over && over !== el) over.classList.remove("drop");
     over = el && el.dataset.id !== a.id ? el : null; if (over) over.classList.add("drop");
@@ -697,6 +716,9 @@ addEventListener("keydown", e => {
 });
 addEventListener("beforeunload", e => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
 addEventListener("resize", applyView);
+// tell the app window about unsaved changes (it shows a dot next to "Plant builder")
+let shownDirty = null;
+setInterval(() => { if (dirty !== shownDirty) { shownDirty = dirty; try { parent.plantShell?.setUnsaved("builder", dirty); } catch {} } }, 300);
 load();
 </script>
 </body>

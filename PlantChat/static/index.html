@@ -6,259 +6,166 @@
 <title>PlantChat</title>
 <style>
   :root {
-    --bg: #f7f7f5; --surface: #ffffff; --surface-2: #efeeea; --line: #e4e2dc;
+    --bg: #f7f7f5; --side: #efeee9; --surface: #ffffff; --surface-2: #e5e3dd; --line: #e0ded7;
     --text: #1d1d1b; --muted: #75736d; --faint: #a3a19a;
-    --accent: #3d7bfd; --accent-soft: rgba(61,123,253,.12); --ok: #22a06b; --warn: #d9a400; --err: #d64545;
-    --radius: 18px; --shadow: 0 1px 2px rgba(0,0,0,.04), 0 6px 24px rgba(0,0,0,.06);
+    --accent: #3d7bfd; --ok: #22a06b; --warn: #d9a400; --err: #d64545;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #1a1b1e; --surface: #24252a; --surface-2: #2d2f35; --line: #34363d;
-      --text: #ececec; --muted: #9b9da5; --faint: #6b6e76;
-      --accent: #6b9dff; --accent-soft: rgba(107,157,255,.14);
-      --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 28px rgba(0,0,0,.35);
+      --bg: #1a1b1e; --side: #141518; --surface: #24252a; --surface-2: #2a2c32; --line: #2c2e34;
+      --text: #ececec; --muted: #9b9da5; --faint: #6b6e76; --accent: #6b9dff;
     }
   }
   * { box-sizing: border-box; }
-  html, body { height: 100%; }
-  body { margin: 0; background: var(--bg); color: var(--text); display: flex; flex-direction: column;
-         font: 15px/1.6 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
-         -webkit-font-smoothing: antialiased; }
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; background: var(--bg); color: var(--text); overflow: hidden;
+         font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif; -webkit-font-smoothing: antialiased; }
   button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
 
-  /* top bar */
-  .top { display: flex; align-items: center; gap: 10px; padding: 12px 18px; }
-  .logo { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center;
+  /* sidebar: wide with labels, or a narrow icon rail when collapsed */
+  nav { width: 232px; flex: none; background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column;
+        padding: 10px 8px; transition: width .18s ease; overflow: hidden; }
+  body.rail nav { width: 56px; }
+  .brand { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 4px 0 6px; margin-bottom: 10px; }
+  .logo { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; flex: none;
           background: linear-gradient(135deg, var(--accent), #8a5cff); color: #fff; }
   .logo svg { width: 15px; height: 15px; }
-  .title { font-weight: 600; letter-spacing: -.01em; }
-  .status { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; flex: 1; min-width: 0; }
-  .status span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
-  .dot.ready { background: var(--ok); } .dot.loading { background: var(--warn); animation: pulse 1.2s infinite; }
-  .dot.error { background: var(--err); }
-  .icon-btn { width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; color: var(--muted); }
-  .icon-btn:hover { background: var(--surface-2); color: var(--text); }
-  .icon-btn svg { width: 17px; height: 17px; }
+  .brand b { font-weight: 600; letter-spacing: -.01em; flex: 1; white-space: nowrap; }
+  .toggle { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; color: var(--muted); flex: none; }
+  .toggle:hover { background: var(--surface-2); color: var(--text); }
+  .toggle svg { width: 17px; height: 17px; }
+  body.rail .brand b, body.rail .brand .logo { display: none; }
+  body.rail .brand { padding: 0; justify-content: center; }
 
-  /* conversation */
-  #log { flex: 1; overflow-y: auto; padding: 8px 18px 24px; scroll-behavior: smooth; }
-  #log::-webkit-scrollbar { width: 10px; } #log::-webkit-scrollbar-thumb { background: var(--line); border-radius: 10px; border: 3px solid var(--bg); }
-  .col { max-width: 760px; margin: 0 auto; }
-  .msg { margin: 18px 0; animation: rise .25s ease-out; }
-  .user { display: flex; justify-content: flex-end; }
-  .user .bubble { background: var(--surface-2); padding: 9px 15px; border-radius: var(--radius); border-bottom-right-radius: 6px;
-                  max-width: 85%; white-space: pre-wrap; word-wrap: break-word; }
-  .bot { display: grid; grid-template-columns: 26px 1fr; gap: 12px; }
-  .bot .avatar { width: 26px; height: 26px; border-radius: 8px; background: var(--accent-soft); color: var(--accent);
-                 display: grid; place-items: center; margin-top: 1px; }
-  .bot .avatar svg { width: 14px; height: 14px; }
-  .answer { min-width: 0; }
-  .answer p { margin: 0 0 10px; } .answer p:last-child { margin-bottom: 0; }
-  .answer ul, .answer ol { margin: 4px 0 10px; padding-left: 22px; } .answer li { margin: 2px 0; }
-  .answer li ul { margin: 2px 0; }
-  .answer h4 { margin: 12px 0 6px; font-size: 15px; }
-  .answer code { font: 12.5px "Cascadia Code", Consolas, monospace; background: var(--surface-2); padding: 1px 5px; border-radius: 5px; }
-  .answer.err { color: var(--err); }
-  .chart { margin-top: 12px; background: var(--surface); border-radius: 14px; border: 1px solid var(--line); overflow: hidden; box-shadow: var(--shadow); }
-  .chart img { display: block; width: 100%; cursor: zoom-in; }
-  .meta-row { display: flex; gap: 8px; margin-top: 10px; }
-  .chip { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; }
-  .chip:hover { color: var(--text); border-color: var(--faint); }
-  .plan { display: none; margin-top: 8px; border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; background: var(--surface); }
-  .plan.open { display: block; }
-  .plan div { font: 12px/1.6 "Cascadia Code", Consolas, monospace; color: var(--muted); white-space: pre-wrap; word-break: break-word; }
-  .plan .bad { color: var(--err); }
-  .typing { display: flex; gap: 5px; align-items: center; height: 26px; color: var(--muted); font-size: 13px; }
-  .typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); animation: blink 1.2s infinite; }
-  .typing i:nth-child(2) { animation-delay: .15s; } .typing i:nth-child(3) { animation-delay: .3s; }
-  .typing span { margin-left: 8px; }
+  .item { position: relative; display: flex; align-items: center; gap: 11px; height: 36px; padding: 0 10px; margin: 1px 0; border-radius: 9px;
+          color: var(--muted); white-space: nowrap; width: 100%; text-align: left; }
+  .item:hover { background: var(--surface-2); color: var(--text); }
+  .item.on { background: var(--surface-2); color: var(--text); font-weight: 500; }
+  .item svg { width: 18px; height: 18px; flex: none; }
+  .item .lbl { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  .item kbd { font: 11px "Segoe UI", system-ui, sans-serif; color: var(--faint); }
+  .item .unsaved { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); display: none; flex: none; }
+  .item.has-unsaved .unsaved { display: block; }
+  body.rail .item { justify-content: center; padding: 0; }
+  body.rail .item .lbl, body.rail .item kbd { display: none; }
+  body.rail .item .unsaved { position: absolute; top: 7px; right: 9px; }
+  .sep { height: 1px; background: var(--line); margin: 8px 4px; }
+  .group { font-size: 11.5px; color: var(--faint); padding: 6px 10px 4px; white-space: nowrap; }
+  body.rail .group { visibility: hidden; height: 8px; padding: 0; }
 
-  /* empty state */
-  #welcome { text-align: center; padding-top: 12vh; }
-  #welcome h2 { font-weight: 500; font-size: 24px; letter-spacing: -.02em; margin: 14px 0 6px; }
-  #welcome p { color: var(--muted); margin: 0 0 22px; font-size: 14px; }
-  #welcome .logo { width: 42px; height: 42px; border-radius: 13px; margin: 0 auto; }
-  #welcome .logo svg { width: 22px; height: 22px; }
-  .suggest { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; text-align: left; }
-  .suggest button { text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 10px 14px;
-                    font-size: 13.5px; color: var(--text); transition: border-color .15s, transform .15s; }
-  .suggest button:hover { border-color: var(--accent); transform: translateY(-1px); }
-  .suggest small { display: block; color: var(--muted); font-size: 12px; }
+  .foot { margin-top: auto; display: flex; align-items: center; gap: 8px; padding: 10px 8px 4px; border-top: 1px solid var(--line);
+          font-size: 12px; color: var(--muted); min-width: 0; }
+  .foot .txt { min-width: 0; overflow: hidden; }
+  .foot .txt div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .foot .txt div:first-child { color: var(--text); font-weight: 500; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
+  .dot.ready { background: var(--ok); } .dot.loading { background: var(--warn); animation: pulse 1.2s infinite; } .dot.error { background: var(--err); }
+  body.rail .foot { justify-content: center; padding: 12px 0 4px; }
+  body.rail .foot .txt { display: none; }
 
-  /* composer */
-  .composer-wrap { padding: 6px 18px 14px; }
-  .composer { max-width: 760px; margin: 0 auto; background: var(--surface); border: 1px solid var(--line); border-radius: 20px;
-              box-shadow: var(--shadow); display: flex; align-items: flex-end; gap: 8px; padding: 10px 10px 10px 16px;
-              transition: border-color .15s; }
-  .composer:focus-within { border-color: var(--accent); }
-  #q { flex: 1; border: 0; outline: 0; resize: none; background: transparent; color: var(--text); font: inherit;
-       max-height: 160px; padding: 5px 0; }
-  #q::placeholder { color: var(--faint); }
-  #send { width: 34px; height: 34px; border-radius: 11px; background: var(--accent); color: #fff; display: grid; place-items: center;
-          transition: opacity .15s, transform .1s; flex: none; }
-  #send:disabled { opacity: .35; cursor: default; } #send:not(:disabled):active { transform: scale(.94); }
-  #send svg { width: 16px; height: 16px; }
-  .hint { text-align: center; color: var(--faint); font-size: 11.5px; margin-top: 8px; }
-
-  /* zoomed chart */
-  #zoom { position: fixed; inset: 0; background: rgba(0,0,0,.7); display: none; place-items: center; padding: 24px; z-index: 9; cursor: zoom-out; }
-  #zoom img { max-width: 100%; max-height: 100%; border-radius: 12px; }
-  #zoom.open { display: grid; }
-
-  @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-  @keyframes blink { 0%, 80%, 100% { opacity: .3; } 40% { opacity: 1; } }
+  /* one page per mode; each keeps its state while you switch */
+  main { flex: 1; min-width: 0; position: relative; }
+  main iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: none; background: var(--bg); }
+  main iframe.on { display: block; }
   @keyframes pulse { 50% { opacity: .35; } }
 </style>
 </head>
 <body>
-<div class="top">
-  <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 17 9 11 13 15 21 7"/><polyline points="15 7 21 7 21 13"/></svg></div>
-  <div class="title">PlantChat</div>
-  <div class="status"><i class="dot" id="dot"></i><span id="status">connecting…</span></div>
-  <button class="icon-btn" id="model" title="Plant model (assets, tags, nicknames)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M10 6.5h4a2.5 2.5 0 0 1 2.5 2.5v5"/></svg></button>
-  <button class="icon-btn" id="reset" title="New chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
-</div>
-
-<div id="log">
-  <div class="col">
-    <div id="welcome">
-      <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 17 9 11 13 15 21 7"/><polyline points="15 7 21 7 21 13"/></svg></div>
-      <h2>What do you want to know?</h2>
-      <p id="plantname">Ask about trends, trips and live values.</p>
-      <div class="suggest" id="suggest"></div>
-    </div>
-    <div id="msgs"></div>
+<nav>
+  <div class="brand">
+    <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 17 9 11 13 15 21 7"/><polyline points="15 7 21 7 21 13"/></svg></div>
+    <b>PlantChat</b>
+    <button class="toggle" id="toggle" title="Collapse sidebar (Ctrl+B)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
   </div>
-</div>
-
-<div class="composer-wrap">
-  <form class="composer" id="form">
-    <textarea id="q" rows="1" placeholder="Ask about the plant…" autofocus></textarea>
-    <button id="send" title="Send (Enter)" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></button>
-  </form>
-  <div class="hint">Numbers come from plant data, calculated in Python. Shift+Enter for a new line.</div>
-</div>
-<div id="zoom"><img alt=""></div>
+  <button class="item" id="newchat" title="New chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg><span class="lbl">New chat</span></button>
+  <div class="sep"></div>
+  <div class="group">Modes</div>
+  <div id="modes"></div>
+  <div class="foot" id="foot"><i class="dot" id="dot"></i><div class="txt"><div id="plant">PlantChat</div><div id="status">connecting…</div></div></div>
+</nav>
+<main id="main"></main>
 
 <script>
+// Each mode is a page of its own, shown in the main area. To add a mode later, add a page
+// in static/, a route for it in app.py, and one line here.
+const ICON = {
+  chat: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/>',
+  builder: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M10 6.5h6.5v7.5"/>',
+};
+const MODES = [
+  {id: "chat", label: "Chat", src: "/chat", icon: ICON.chat},
+  {id: "builder", label: "Plant builder", src: "/builder", icon: ICON.builder},
+];
 const $ = id => document.getElementById(id);
-const log = $("log"), msgs = $("msgs"), q = $("q"), send = $("send");
-const BOT_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 17 9 11 13 15 21 7"/></svg>';
-const SUGGESTIONS = [
-  ["Trend compactor 1 amps", "over the last week"], ["When did compactor 2 trip?", "searches all history"],
-  ["What is the screen doing?", "live values vs normal"], ["Daily average product tph", "for the last 2 weeks"]];
-let busy = false;
+const frames = {}, buttons = {};
+let current = null;
 
-for (const [a, b] of SUGGESTIONS) {
-  const el = document.createElement("button");
-  el.innerHTML = `${a}<small>${b}</small>`;
-  el.onclick = () => { q.value = `${a} ${b.startsWith("over") || b.startsWith("for") ? b : ""}`.trim(); ask(); };
-  $("suggest").appendChild(el);
+MODES.forEach((m, i) => {
+  const b = document.createElement("button");
+  b.className = "item"; b.title = `${m.label} (Ctrl+${i + 1})`;
+  b.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${m.icon}</svg>` +
+                `<span class="lbl">${m.label}</span><i class="unsaved" title="Unsaved changes"></i><kbd>Ctrl ${i + 1}</kbd>`;
+  b.onclick = () => show(m.id);
+  $("modes").appendChild(b); buttons[m.id] = b;
+});
+
+function show(id) {
+  const m = MODES.find(x => x.id === id) || MODES[0];
+  if (!frames[m.id]) {               // a page loads the first time its mode is opened, so it lays out at full size
+    const f = document.createElement("iframe");
+    f.src = m.src; f.title = m.label;
+    f.addEventListener("load", () => hookKeys(f));
+    $("main").appendChild(f); frames[m.id] = f;
+  }
+  for (const [k, f] of Object.entries(frames)) f.classList.toggle("on", k === m.id);
+  for (const [k, b] of Object.entries(buttons)) b.classList.toggle("on", k === m.id);
+  current = m.id;
+  if (location.hash !== "#" + m.id) history.replaceState(null, "", "#" + m.id);
+  document.title = m.id === "chat" ? "PlantChat" : `${m.label} · PlantChat`;
+  setTimeout(() => { try { frames[m.id].contentWindow.focus(); } catch {} }, 0);
 }
 
-// --- status line: plant, model and whether the model is loaded -------------
+// called by the pages (they are on the same server)
+window.plantShell = {
+  setUnsaved(id, on) { buttons[id]?.classList.toggle("has-unsaved", !!on); },
+  show,
+};
+
+$("newchat").onclick = async () => {
+  show("chat");
+  const f = frames.chat, reset = () => f.contentWindow.resetChat?.();
+  if (f.contentWindow?.resetChat) reset(); else f.addEventListener("load", reset, {once: true});
+};
+
+function setRail(on) { document.body.classList.toggle("rail", on); localStorage.setItem("plantchat.rail", on ? "1" : ""); }
+$("toggle").onclick = () => setRail(!document.body.classList.contains("rail"));
+setRail(!!localStorage.getItem("plantchat.rail"));
+
+// shortcuts work wherever the focus is, also inside a mode's page
+function onKey(e) {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  const n = +e.key;
+  if (n >= 1 && n <= MODES.length) { e.preventDefault(); show(MODES[n - 1].id); }
+  else if (e.key.toLowerCase() === "b") { e.preventDefault(); setRail(!document.body.classList.contains("rail")); }
+}
+addEventListener("keydown", onKey);
+function hookKeys(f) { try { f.contentWindow.addEventListener("keydown", onKey); } catch {} }
+
+// plant and model status
 async function poll() {
   try {
     const i = await (await fetch("/api/info")).json();
     const ready = i.status === "ready", loading = i.status === "loading model";
     $("dot").className = "dot " + (ready ? "ready" : loading ? "loading" : "error");
-    $("status").textContent = ready ? `${i.model} · data to ${i.now.slice(0, 10)}`
-                            : loading ? `loading ${i.model}…` : i.status;
-    $("status").title = `${i.plant} · ${i.model} · data up to ${i.now.slice(0, 16)}`;
-    $("plantname").textContent = `${i.plant}. Ask about trends, trips and live values.`;
-    if (!ready && !(i.status || "").startsWith("Cannot")) setTimeout(poll, 1500);
-  } catch { $("status").textContent = "server not reachable"; $("dot").className = "dot error"; }
+    $("plant").textContent = i.plant;
+    $("status").textContent = ready ? i.model : loading ? `loading ${i.model}…` : i.status;
+    $("foot").title = `${i.plant} · ${i.model} · data up to ${i.now.slice(0, 16)}`;
+    setTimeout(poll, ready ? 15000 : 1500);
+  } catch { $("status").textContent = "server not reachable"; $("dot").className = "dot error"; setTimeout(poll, 3000); }
 }
 poll();
 
-// --- tiny markdown: paragraphs, lists, bold, code ---------------------------
-function esc(t) { return t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
-function inline(t) { return esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>"); }
-function md(text) {
-  const out = []; let list = null, para = [];
-  const flushPara = () => { if (para.length) { out.push(`<p>${para.map(inline).join("<br>")}</p>`); para = []; } };
-  const flushList = () => { if (list) { out.push(`<${list.tag}>${list.items.join("")}</${list.tag}>`); list = null; } };
-  for (const raw of text.split("\n")) {
-    const line = raw.trimEnd();
-    const m = line.match(/^(\s*)([-*•]|\d+\.)\s+(.*)$/);
-    if (m) {
-      flushPara();
-      const tag = /\d/.test(m[2]) ? "ol" : "ul";
-      const nested = m[1].length >= 2 && list;
-      if (nested) { list.items[list.items.length - 1] = list.items[list.items.length - 1].replace(/<\/li>$/, `<ul><li>${inline(m[3])}</li></ul></li>`).replace("</ul><ul>", ""); continue; }
-      if (!list || list.tag !== tag) { flushList(); list = {tag, items: []}; }
-      list.items.push(`<li>${inline(m[3])}</li>`);
-    } else if (/^#{1,6}\s/.test(line)) { flushPara(); flushList(); out.push(`<h4>${inline(line.replace(/^#+\s/, ""))}</h4>`); }
-    else if (!line.trim()) { flushPara(); flushList(); }
-    else { flushList(); para.push(line); }
-  }
-  flushPara(); flushList();
-  return out.join("");
-}
-
-// --- messages --------------------------------------------------------------
-function scroll() { log.scrollTop = log.scrollHeight; }
-function addUser(text) {
-  $("welcome").style.display = "none";
-  const m = document.createElement("div"); m.className = "msg user";
-  m.innerHTML = `<div class="bubble"></div>`; m.firstChild.textContent = text;
-  msgs.appendChild(m); scroll();
-}
-function addBot() {
-  const m = document.createElement("div"); m.className = "msg bot";
-  m.innerHTML = `<div class="avatar">${BOT_ICON}</div><div class="answer"><div class="typing"><i></i><i></i><i></i><span></span></div></div>`;
-  msgs.appendChild(m); scroll();
-  const t0 = Date.now(), span = m.querySelector(".typing span");
-  const timer = setInterval(() => { const s = Math.round((Date.now() - t0) / 1000); span.textContent = s > 2 ? `${s} s` : ""; }, 500);
-  return { el: m.querySelector(".answer"), stop: () => clearInterval(timer) };
-}
-
-async function ask() {
-  const text = q.value.trim(); if (!text || busy) return;
-  busy = true; q.value = ""; resize(); send.disabled = true;
-  addUser(text);
-  const bot = addBot();
-  try {
-    const r = await fetch("/api/chat", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({message: text, theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"})});
-    const out = await r.json();
-    bot.stop();
-    if (!r.ok) { bot.el.className = "answer err"; bot.el.textContent = out.error; return; }
-    bot.el.innerHTML = md(out.answer);
-    for (const png of out.charts) {
-      const c = document.createElement("div"); c.className = "chart";
-      c.innerHTML = `<img src="data:image/png;base64,${png}" alt="chart">`;
-      c.querySelector("img").onclick = e => { $("zoom").querySelector("img").src = e.target.src; $("zoom").classList.add("open"); };
-      bot.el.appendChild(c);
-    }
-    if (out.trace.length) {
-      const row = document.createElement("div"); row.className = "meta-row";
-      const chip = document.createElement("button"); chip.className = "chip";
-      chip.textContent = `${out.trace.length} step${out.trace.length > 1 ? "s" : ""} · ${out.seconds} s`;
-      const plan = document.createElement("div"); plan.className = "plan";
-      for (const s of out.trace) {
-        const d = document.createElement("div"); if (!s.ok) d.className = "bad";
-        d.textContent = `${s.ok ? "✓" : "✗"} ${s.tool}(${JSON.stringify(s.arguments)})${s.ok ? "" : "\n   " + s.error}`;
-        plan.appendChild(d);
-      }
-      chip.onclick = () => plan.classList.toggle("open");
-      row.appendChild(chip); bot.el.appendChild(row); bot.el.appendChild(plan);
-    }
-  } catch (e) { bot.stop(); bot.el.className = "answer err"; bot.el.textContent = "Request failed: " + e; }
-  finally { busy = false; send.disabled = !q.value.trim(); q.focus(); scroll(); }
-}
-
-function resize() { q.style.height = "auto"; q.style.height = Math.min(q.scrollHeight, 160) + "px"; }
-q.addEventListener("input", () => { resize(); send.disabled = busy || !q.value.trim(); });
-q.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); } });
-$("form").onsubmit = e => { e.preventDefault(); ask(); };
-$("zoom").onclick = () => $("zoom").classList.remove("open");
-$("model").onclick = () => fetch("/api/open-builder", {method: "POST"});
-$("reset").onclick = async () => {
-  if (busy) return;
-  await fetch("/api/reset", {method: "POST"});
-  msgs.innerHTML = ""; $("welcome").style.display = ""; q.focus();
-};
+show(location.hash.slice(1) || "chat");
 </script>
 </body>
 </html>

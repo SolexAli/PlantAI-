@@ -20,7 +20,7 @@ web:
   port: 8765
 
 window:
-  width: 560
+  width: 1280               # the sidebar can be collapsed (Ctrl+B) for a narrow chat
   height: 820
   on_top: false              # true = keep the chat above other windows
   dark: true                 # colour behind the page while it loads
