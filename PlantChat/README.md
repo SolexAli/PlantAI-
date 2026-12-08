@@ -85,10 +85,31 @@ from an empty file containing only `format: 2`. `--plant <file>` opens any other
 
 | Block | What it does |
 |---|---|
-| `trend(signals, start, end)` | Chart of up to 6 signals (one panel per unit, normal range and trip limit drawn) plus their statistics |
-| `statistics(signal, start, end, interval)` | Average, min, max, time outside the normal range, or one row per interval (e.g. daily averages) |
+| `trend(signals, start, end, smoothing)` | Chart of up to 6 signals or formulas (one panel per unit, normal range and trip limit drawn) plus their statistics |
+| `statistics(signal, start, end, interval, smoothing)` | Average, min, max, time outside the normal range, or one row per interval (e.g. daily averages) |
+| `correlate(x, y, start, end, smoothing, lag, find_lag, max_lag)` | Pearson r, R², Spearman r, best-fit line and a scatter chart; optionally finds the delay with the strongest correlation and shows the material path between the two assets |
+| `regression(inputs, output, start, end, smoothing, interval)` | Multiple linear regression of up to 8 inputs: equation, coefficients with standard errors, standardized effect (which input matters most), R², adjusted R², RMSE, MAE, warnings for weak models and inputs that move together; chart of model vs actual |
+| `compare_fits(x, y, start, end, models)` | Fits linear, quadratic, cubic, logarithmic, exponential, power and reciprocal curves, ranks them by RMSE and names the simplest fit within 2% of the best |
 | `find_stops(asset, start, end, only_trips)` | Every stop of an asset from the data itself, with duration, the peak before it, whether it was a high-load trip and whether the whole circuit was down |
 | `current_status(asset, at)` | Latest value of every attribute of an asset against its normal range |
+
+Any signal argument can be a formula of signals with spaces around the operators, such as
+`compactor 1 amps - compactor 2 amps` or `abs(C1 temp - C2 temp)` (+ - * / ^, brackets,
+abs, sqrt, log, exp). Formulas are parsed with a whitelist in `analysis.py`, never run as code.
+`correlate`, `regression` and `compare_fits` leave out times when the equipment was stopped
+(`running_only`, default true), so on/off swings don't fake a correlation.
+
+All the maths is in `analysis.py` (numpy and pandas only): formulas, rolling averages,
+correlation and lag search, least-squares regression and the curve fits. The model
+only picks the block and explains the numbers it gets back.
+
+Example questions:
+
+- Take compactor 1 amps minus compactor 2 amps and plot it over the last two years
+- Use a 15 minute rolling average on screen load and see how it correlates with elevator amps last week
+- How long after the screen load changes do the elevator amps follow?
+- Run a regression of elevator amps against screen load, compactor 1 amps and compactor 2 amps over the last month
+- Compare linear, log, exponential and power fits of elevator amps against screen load and tell me which has the least error
 
 Names like "comp 1 amps" or "product tph" are resolved in `plant.py` from the
 nicknames and attributes in the plant file, so nothing plant-specific is in the
@@ -102,7 +123,8 @@ code. Times use PI syntax (`*`, `*-7d`) or dates.
 | `llm.py` | The only code that talks to the model. Swap the model in `config.yaml`, or add another adapter |
 | `agent.py` | The chat loop: system prompt, schema checks on every tool call, errors fed back to the model |
 | `plant.py` | Loads, checks and saves the plant model (semantic layer) and resolves names to tags |
-| `tools.py` | The function blocks and their JSON schemas |
+| `tools.py` | The function blocks (data, charts) and their JSON schemas |
+| `analysis.py` | The maths the blocks use: formulas, smoothing, correlation, regression, curve fits |
 | `app.py`, `static/index.html` | Local web server, the desktop window (pywebview) and the chat page |
 | `static/builder.html` | The plant model builder: templates, the asset canvas with links, tags and nicknames |
 | `PlantChat.cmd`, `PlantModel.cmd` | Double-click launchers for the chat and the builder, without a console window |
