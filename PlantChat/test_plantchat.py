@@ -123,13 +123,109 @@ class TestBlocks(unittest.TestCase):
         self.assertTrue(charts[0].startswith(b"\x89PNG"))
         self.assertEqual(len(result["statistics"]), 2)
 
+    def test_formula_trend_and_smoothing(self):
+        result, charts = self.tb.trend(["compactor 1 amps - compactor 2 amps"], "*-2d", smoothing="15min")
+        st = result["statistics"][0]
+        self.assertEqual(st["unit"], "A")
+        self.assertEqual(st["tags"], ["DEMO.CP301.AMPS", "DEMO.CP302.AMPS"])
+        self.assertIn("15min avg", st["signal"])
+        self.assertEqual(len(charts), 1)
+        result, _ = self.tb.trend(["compactor 1 amps - compactor 2 amps"], "all")   # "all the data"
+        self.assertTrue(result["period"].startswith(str(self.tb.src.data_start)[:10]))
+        self.assertEqual(len(result["lines_plotted"]), 1)
+        result, _ = self.tb.trend(["compactor 1 amps"], "*-2y")
+        self.assertTrue(result["period"].startswith("2024-12-01"))
+        self.assertEqual(self.tb._times("*-1mo", "*")[0].strftime("%Y-%m-%d"), "2026-11-01")
+        # a date-only end covers that whole day, and interval tables also give the whole-period numbers
+        r, _ = self.tb.statistics("product tph", "2026-11-30", "2026-11-30", interval="6h")
+        self.assertEqual(r["period"], "2026-11-30 00:00 to 2026-12-01 00:00")
+        self.assertEqual(len(r["rows"]), 4)
+        self.assertIn("average", r["whole_period"])
+
+    def test_correlate_regression_fits(self):
+        r, charts = self.tb.correlate("screen load", "elevator amps", "*-7d", find_lag=True, max_lag="30min")
+        self.assertGreater(r["pearson_r"], 0.5)
+        self.assertIn("best_lag", r)
+        self.assertEqual(len(charts), 1)
+        r, charts = self.tb.regression(["screen load", "compactor 1 amps", "compactor 2 amps"],
+                                       "elevator amps", "*-30d", smoothing="5min")
+        self.assertGreater(r["r_squared"], 0.8)
+        self.assertEqual(len(r["coefficients"]), 3)
+        r, charts = self.tb.compare_fits("screen load", "elevator amps", "*-7d", models=["linear", "log", "exp"])
+        self.assertEqual({f["model"] for f in r["fits"]}, {"linear", "logarithmic", "exponential"})
+        with self.assertRaises(ToolError):
+            self.tb.correlate("screen load", "crusher amps", "*-7d")
+
     def test_bad_args(self):
         with self.assertRaises(ToolError):
             self.tb.trend(["crusher amps"], "*-1d")
         with self.assertRaises(ToolError):
+            self.tb.trend(["compactor 1 amps-compactor 2 amps"], "*-1d")   # no spaces: one unknown name
+        with self.assertRaises(ToolError):
             self.tb.statistics("product tph", "next tuesday")
         with self.assertRaises(ToolError):
             self.tb.statistics("product tph", "*-365d", interval="1h")
+
+
+class TestAnalysis(unittest.TestCase):
+    """The maths in analysis.py on synthetic data with known answers."""
+
+    def setUp(self):
+        import numpy as np
+        self.np = np
+        rng = np.random.default_rng(1)
+        self.idx = pd.date_range("2026-01-01", periods=5000, freq="1min", tz="UTC")
+        self.x1 = pd.Series(rng.normal(10, 2, 5000), self.idx)
+        self.x2 = pd.Series(rng.normal(50, 5, 5000), self.idx)
+        self.noise = pd.Series(rng.normal(0, 0.1, 5000), self.idx)
+
+    def test_formulas(self):
+        import analysis as an
+        e = an.parse_expression("compactor 1 amps - C2 amps")
+        self.assertEqual(e.names, ["compactor 1 amps", "C2 amps"])
+        self.assertEqual(an.parse_expression("CV-101 amps").names, ["CV-101 amps"])   # dash inside a name
+        e = an.parse_expression("abs(a - b) * 2 + 1")
+        out = e.evaluate({"a": pd.Series([1.0, 5.0]), "b": pd.Series([3.0, 2.0])})
+        self.assertEqual(list(out), [5.0, 7.0])
+        self.assertEqual(an.formula_unit(an.parse_expression("a - b"), {"a": "A", "b": "A"}), "A")
+        self.assertEqual(an.formula_unit(an.parse_expression("a / b"), {"a": "A", "b": "A"}), "ratio")
+        for bad in ["__import__('os')", "a.b()", "open(x)", "a ** (b"]:
+            with self.assertRaises(an.AnalysisError, msg=bad):
+                an.parse_expression(bad).evaluate({})
+
+    def test_correlation_and_lag(self):
+        import analysis as an
+        y = 3 * self.x1 + 2 + self.noise
+        c = an.correlation(self.x1, y)
+        self.assertGreater(c["pearson_r"], 0.99)
+        self.assertAlmostEqual(c["slope"], 3, places=1)
+        smooth_x = self.x1.rolling(5, min_periods=1).mean()
+        best, r, _ = an.lag_scan(smooth_x, smooth_x.shift(7), "1min", "20min")
+        self.assertEqual(best, pd.Timedelta("7min"))
+
+    def test_regression_recovers_coefficients(self):
+        import analysis as an
+        y = 1.5 * self.x1 - 0.4 * self.x2 + 20 + self.noise
+        r = an.regression(pd.DataFrame({"a": self.x1, "b": self.x2}), y)
+        coef = {c["input"]: c["coefficient"] for c in r["coefficients"]}
+        self.assertAlmostEqual(coef["a"], 1.5, places=2)
+        self.assertAlmostEqual(coef["b"], -0.4, places=2)
+        self.assertAlmostEqual(coef["intercept"], 20, delta=0.1)
+        self.assertGreater(r["r_squared"], 0.99)
+        self.assertAlmostEqual(r["rmse"], 0.1, delta=0.01)
+
+    def test_curve_fits_pick_the_true_shape(self):
+        import analysis as an
+        x = pd.Series(self.np.linspace(1, 20, 2000))
+        noise = pd.Series(self.np.random.default_rng(2).normal(0, 0.05, 2000))
+        cases = {"logarithmic": 4 + 3 * self.np.log(x), "exponential": 2 * self.np.exp(0.15 * x),
+                 "power": 1.5 * x ** 1.7, "linear": 5 + 0.5 * x}
+        for truth, y in cases.items():
+            fits, _, simplest, _ = an.fit_curves(x, y + noise)
+            self.assertEqual(simplest, truth, [(f["model"], round(f["rmse"], 4)) for f in fits])
+        fits, skipped, _, _ = an.fit_curves(x - 10, cases["linear"] + noise)   # x <= 0: no log or power
+        self.assertEqual({s["model"] for s in skipped}, {"logarithmic", "power", "reciprocal"} & {s["model"] for s in skipped})
+        self.assertIn("logarithmic", {s["model"] for s in skipped})
 
 
 class FakeLLM:
@@ -160,6 +256,21 @@ class TestAgent(unittest.TestCase):
         self.assertIn("100 A", out["answer"])
         # the error was sent back to the model as a tool message
         self.assertIn("No asset matches", llm.seen[1][-1]["content"])
+
+    def test_latex_becomes_plain_text(self):
+        from agent import _plain_maths
+        out = _plain_maths(r"$[Amps] = -3.3 + 0.43 \times [Load] \left(x\right)$, R^2 0.72, costs $5")
+        self.assertEqual(out, "[Amps] = -3.3 + 0.43 × [Load] (x), R² 0.72, costs $5")
+
+    def test_argument_types_are_fixed(self):
+        tb = Toolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))
+        llm = FakeLLM([
+            {"content": "", "tool_calls": [{"name": "regression", "arguments": {
+                "inputs": "screen load", "output": "elevator amps", "start": "*-7d", "running_only": "false"}}]},
+            {"content": "done", "tool_calls": []},
+        ])
+        out = Agent(llm, tb).ask("regress elevator amps on screen load")
+        self.assertEqual(out["trace"][0]["ok"], True, out["trace"])
 
 
 if __name__ == "__main__":
