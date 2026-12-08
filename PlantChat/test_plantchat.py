@@ -136,6 +136,11 @@ class TestBlocks(unittest.TestCase):
         result, _ = self.tb.trend(["compactor 1 amps"], "*-2y")
         self.assertTrue(result["period"].startswith("2024-12-01"))
         self.assertEqual(self.tb._times("*-1mo", "*")[0].strftime("%Y-%m-%d"), "2026-11-01")
+        # a date-only end covers that whole day, and interval tables also give the whole-period numbers
+        r, _ = self.tb.statistics("product tph", "2026-11-30", "2026-11-30", interval="6h")
+        self.assertEqual(r["period"], "2026-11-30 00:00 to 2026-12-01 00:00")
+        self.assertEqual(len(r["rows"]), 4)
+        self.assertIn("average", r["whole_period"])
 
     def test_correlate_regression_fits(self):
         r, charts = self.tb.correlate("screen load", "elevator amps", "*-7d", find_lag=True, max_lag="30min")

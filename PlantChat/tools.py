@@ -124,6 +124,9 @@ class Toolbox:
         if str(start).strip().lower() in ("all", "*-all", "everything", "beginning", "start", "first"):
             start = getattr(self.src, "data_start", None) or "*-365d"   # "all the data"
         start, end = _pi_units(start), _pi_units(end)
+        if isinstance(end, str) and re.fullmatch(r"\s*\d{4}-\d{2}-\d{2}\s*", end):
+            # a date with no time as the end means the whole of that day ("Nov 1 to Nov 30")
+            end = (pd.Timestamp(end.strip()) + pd.Timedelta("1D")).strftime("%Y-%m-%d")
         try:
             s, e = self.src._times(start, end)
         except Exception:
@@ -331,10 +334,13 @@ class Toolbox:
             raise ToolError("At most 6 signals on one trend.")
         s, e = self._times(start, end, "*-1d")
         step = _pick_interval(s, e)
-        # read on a finer grid so min/max and statistics don't miss short peaks, draw at `step`
+        # read on a finer grid so min/max and statistics don't miss short peaks, and draw the
+        # average per `step` with a min-max band (only worth it when many points share a pixel)
         fine = _pick_interval(s, e, 200000)
+        banded = pd.Timedelta(step) >= 5 * pd.Timedelta(fine)
+        if not banded:
+            step = fine      # few enough points to draw them all
         lines = [self._line(t, s, e, fine, smoothing) for t in signals]
-        banded = fine != step
 
         # one panel per unit so different scales don't squash each other
         units = list(dict.fromkeys(ln.unit for ln in lines))
@@ -421,7 +427,10 @@ class Toolbox:
             label, unit = line.label, line.unit
         rows = [{"from": _fmt_time(t), "average": _round(r.AVERAGE), "minimum": _round(r.MINIMUM),
                  "maximum": _round(r.MAXIMUM)} for t, r in table.iterrows()]
-        return {"signal": label, "unit": unit, "interval": interval, "rows": rows}, []
+        whole = self.statistics(signal, start, end, None, smoothing)[0]   # so the model never averages rows itself
+        overall = {k: whole[k] for k in ("average", "minimum", "maximum", "time_of_max", "time_of_min") if k in whole}
+        return {"signal": label, "unit": unit, "period": f"{_fmt_time(s)} to {_fmt_time(e)}",
+                "whole_period": overall, "interval": interval, "rows": rows}, []
 
     # -- block 3: stops and trips -----------------------------------------------
     def find_stops(self, asset, start=None, end=None, only_trips=False, min_minutes=5):
@@ -670,6 +679,10 @@ class Toolbox:
             ax = fig.add_subplot(gs[0, :])
             act = r["actual"].reindex(pd.date_range(s, e, freq=step))
             fit = r["fitted"].reindex(act.index)
+            plot_step = _pick_interval(s, e)
+            if pd.Timedelta(plot_step) > step:      # draw averages so a month of 1-min data stays readable
+                act = act.resample(plot_step, **_origin(plot_step, s)).mean()
+                fit = fit.resample(plot_step, **_origin(plot_step, s)).mean()
             ax.plot(act.index, act.values, lw=0.9, label=f"actual {ly.label}")
             ax.plot(fit.index, fit.values, lw=0.9, label="model", alpha=0.85)
             ax.set_ylabel(ly.unit or "value")
