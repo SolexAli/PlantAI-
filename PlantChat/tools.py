@@ -29,6 +29,8 @@ MAX_POINTS = 1500          # points per line on a chart
 MAX_ROWS = 60              # rows of a table sent back to the LLM
 MAX_ANALYSIS_POINTS = 50000   # grid points per signal for correlation, regression and curve fits
 MAX_SCATTER = 4000        # dots drawn on a scatter chart
+STATS_STEP = "1min"       # statistics use every minute so no peak is missed (the history is 1-min data)
+STATS_MAX_POINTS = 3_000_000   # ~5.7 years of 1-min data per signal
 STEPS = ["1min", "2min", "5min", "10min", "15min", "30min", "1h", "2h", "4h", "6h", "12h", "1D"]
 
 
@@ -116,6 +118,15 @@ class Toolbox:
         self.plant = plant
         self.src = source
         self.theme = "light"   # the chat window sets "dark" so charts match it
+        self.notes = []        # things the model must tell the user, collected during one call
+
+    def call(self, name, **args):
+        """Run one block; notes collected on the way (a period cut to the history) go into the result."""
+        self.notes = []
+        result, charts = getattr(self, name)(**args)
+        if self.notes and isinstance(result, dict):
+            result["important"] = list(dict.fromkeys(self.notes))
+        return result, charts
 
     # -- argument checks ------------------------------------------------------
     def _times(self, start, end, default_start="*-1d"):
@@ -133,14 +144,40 @@ class Toolbox:
             raise ToolError(f"Could not read the time range start={start!r} end={end!r}. "
                             "Use PI-style times like '*-7d', '*' or dates like '2026-11-01 06:00'.")
         if s >= e:
-            raise ToolError(f"start {_fmt_time(s)} is not before end {_fmt_time(e)}.")
+            raise ToolError(f"start {_fmt_time(s)} is not before end {_fmt_time(e)}. Ask the user which period "
+                            "they mean instead of guessing.")
+        lo, hi = getattr(self.src, "data_start", None), self.src.now()
+        if s >= hi or (lo is not None and e <= lo):
+            cover = f"{_fmt_time(lo)} to {_fmt_time(hi)}" if lo is not None else f"up to {_fmt_time(hi)}"
+            raise ToolError(f"The period {_fmt_time(s)} to {_fmt_time(e)} is outside the history, which covers "
+                            f"{cover}. There is no data for it: tell the user so, and do not use another period.")
+        cut = []
+        if e > hi:
+            cut.append(f"the end was moved from {_fmt_time(e)} to {_fmt_time(hi)} because there is no data after now")
+            e = hi
+        if lo is not None and s < lo:
+            cut.append(f"the start was moved from {_fmt_time(s)} to {_fmt_time(lo)} because the history starts then")
+            s = lo
+        self.notes.extend(cut)
         return s, e
 
     def _time(self, value):
         try:
-            return parse_time(value, self.src.now(), self.src.tz)
+            t = parse_time(value, self.src.now(), self.src.tz)
         except Exception:
             raise ToolError(f"Could not read the time {value!r}. " + TIME_HELP)
+        lo, hi = getattr(self.src, "data_start", None), self.src.now()
+        if t > hi or (lo is not None and t < lo):
+            cover = f"{_fmt_time(lo)} to {_fmt_time(hi)}" if lo is not None else f"up to {_fmt_time(hi)}"
+            raise ToolError(f"{_fmt_time(t)} is outside the history, which covers {cover}. There is no data for "
+                            "it: tell the user so, and do not use another time.")
+        return t
+
+    def _asset(self, text):
+        try:
+            return self.plant.match_asset(text)
+        except ResolveError as exc:
+            raise ToolError(str(exc))
 
     def _signal(self, text, attribute=None):
         try:
@@ -167,8 +204,15 @@ class Toolbox:
             "last": _round(s.iloc[-1]),
             "percent_good_data": _round(100 * len(s) / max(len(series), 1), 1),
         })
-        if a is None:
+        if a is None or not a.states:
+            out["median"] = _round(s.median())
             out["std_dev"] = _round(s.std())
+        unit = line.unit or ""
+        if re.fullmatch(r"\s*\S+\s*/\s*h\s*", unit) and len(series) > 1:
+            hours = len(series) * self._step_minutes(series) / 60
+            out["total_over_period"] = (f"{_round(s.mean() * hours, 1)} {unit.split('/')[0].strip()} "
+                                        f"(average rate x {_round(hours, 2)} h)")
+        if a is None:
             return out
         if a.states:
             out["percent_time_in_state"] = {
@@ -261,6 +305,15 @@ class Toolbox:
             series = expr.evaluate({n: v.astype("float64") for n, v in values.items()})
             if not isinstance(series, pd.Series):
                 raise ToolError(f"The formula {text!r} has no signal in it.")
+            inputs_ok = pd.concat(list(values.values()), axis=1).notna().all(axis=1)
+            undefined = int((inputs_ok & series.isna()).sum())
+            if undefined and undefined == int(inputs_ok.sum()):
+                raise ToolError(f"The formula {text!r} has no valid value anywhere in this period (division by "
+                                "zero, or log/sqrt of a negative number). Tell the user it cannot be calculated.")
+            if undefined:
+                self.notes.append(f"the formula {text!r} is undefined at {undefined} of {int(inputs_ok.sum())} "
+                                  "points (division by zero, e.g. while equipment was stopped); those points are "
+                                  "left out")
             label = expr.text
             marks = {}
             for i, n in enumerate(sorted(expr.names, key=len, reverse=True)):
@@ -320,6 +373,18 @@ class Toolbox:
         if notes:
             info["note"] = "; ".join(notes)
         return df, info
+
+    def _stats_line(self, text, s, e, smoothing=None):
+        """The line read at the data's own resolution, so min, max and their times are exact."""
+        step = pd.Timedelta(STATS_STEP)
+        if (e - s) / step > STATS_MAX_POINTS:
+            step = pd.Timedelta(_pick_interval(s, e, STATS_MAX_POINTS))
+            self.notes.append(f"statistics come from {_td_text(step)} interpolated data (the period is too long "
+                              "for every minute), so the exact minimum and maximum may be missed")
+        line = self._line(text, s, e, step, smoothing)
+        if len(line.series) > 1:      # the grid includes the end time itself, which belongs to the next period
+            line.series = line.series[line.series.index < e]
+        return line
 
     def _period(self, start, end, default="*-30d"):
         return self._times(start, end, default)
@@ -388,7 +453,8 @@ class Toolbox:
             "chart": "shown to the user",
             "lines_plotted": [ln.label for ln in lines],
             "data_step": _td_text(fine),
-            "statistics": [self._stats(ln) for ln in lines],
+            "statistics": [self._stats(ln if pd.Timedelta(fine) <= pd.Timedelta(STATS_STEP)
+                                       else self._stats_line(t, s, e, smoothing)) for ln, t in zip(lines, signals)],
         }
         notes = [ln.note for ln in lines if ln.note]
         if notes:
@@ -396,12 +462,21 @@ class Toolbox:
         return result, [png]
 
     # -- block 2: statistics -----------------------------------------------------
-    def statistics(self, signal, start=None, end=None, interval=None, smoothing=None):
+    def statistics(self, signal, start=None, end=None, interval=None, smoothing=None, running_only=False):
         s, e = self._times(start, end, "*-1d")
         if not interval:
-            step = _pick_interval(s, e) if e - s > pd.Timedelta("1D") else "1min"
-            line = self._line(signal, s, e, step, smoothing)
+            line = self._stats_line(signal, s, e, smoothing)
+            kept = None
+            if running_only and len(line.series) > 1:
+                step = line.series.index[1] - line.series.index[0]
+                mask, used = self._running_mask([line], s, e, step)
+                mask = mask.reindex(line.series.index).fillna(True).astype(bool)
+                line.series = line.series[mask]
+                kept = (f"only the {_round(100 * mask.mean(), 1)}% of the period when {used} was running"
+                        if used else "no running signal for this asset, so all data was used")
             out = {"period": f"{_fmt_time(s)} to {_fmt_time(e)}", **self._stats(line)}
+            if kept:
+                out["running_only"] = kept
             if line.note:
                 out["note"] = line.note
             return out, []
@@ -434,9 +509,7 @@ class Toolbox:
 
     # -- block 3: stops and trips -----------------------------------------------
     def find_stops(self, asset, start=None, end=None, only_trips=False, min_minutes=5):
-        a = self.plant.find_asset(asset)
-        if a is None:
-            raise ToolError(f"No asset matches {asset!r}. Known assets: {self.plant.asset_names()}")
+        a = self._asset(asset)
         attr = a.primary()
         if attr is None:
             raise ToolError(f"{a.name} has no tags assigned in the plant model yet.")
@@ -495,9 +568,7 @@ class Toolbox:
 
     # -- block 4: current status -------------------------------------------------
     def current_status(self, asset, at=None):
-        a = self.plant.find_asset(asset)
-        if a is None:
-            raise ToolError(f"No asset matches {asset!r}. Known assets: {self.plant.asset_names()}")
+        a = self._asset(asset)
         t = self._time(at or "*")
         rows = []
         for attr in a.attributes:
@@ -789,6 +860,8 @@ TOOL_SCHEMAS = [
             "end": {"type": "string", "description": "End time, default '*'. " + TIME_HELP},
             "interval": {"type": "string", "description": "Optional, e.g. '1h', '12h', '1d', '7d'."},
             "smoothing": {"type": "string", "description": SMOOTH_HELP},
+            "running_only": {"type": "boolean", "description": "true = only times when the equipment was running "
+                                                                  "('while running', 'excluding stops'). Default false."},
         }, "required": ["signal", "start"]}}},
     {"type": "function", "function": {
         "name": "correlate",

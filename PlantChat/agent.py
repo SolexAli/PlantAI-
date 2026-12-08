@@ -142,7 +142,7 @@ class Agent:
                 step = {"tool": call.get("name"), "arguments": call.get("arguments")}
                 try:
                     name, args = self._validate(call)
-                    result, pngs = getattr(self.tb, name)(**args)
+                    result, pngs = self.tb.call(name, **args)
                     charts.extend(pngs)
                     step["ok"] = True
                 except ToolError as exc:

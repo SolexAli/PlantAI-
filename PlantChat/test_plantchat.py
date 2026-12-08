@@ -228,6 +228,86 @@ class TestAnalysis(unittest.TestCase):
         self.assertIn("logarithmic", {s["model"] for s in skipped})
 
 
+@unittest.skipUnless(EVENTS.exists(), "run PlantData/demo/simulate.py first")
+class TestStressFixes(unittest.TestCase):
+    """One test per bug found by the adversarial question rounds (see stress/BUGLOG.md)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tb = Toolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))
+        files = sorted((HERE.parent / "PlantData" / "data").glob("history_*.parquet"))
+        cls.data = pd.concat([pd.read_parquet(f) for f in files]).astype("float64")
+
+    def call(self, name, **args):
+        return self.tb.call(name, **args)[0]
+
+    def test_b01_missing_attribute_is_refused_not_swapped(self):
+        for text in ("elevator pressure", "screen temperature", "gate 1 amps", "product weighbelt amps"):
+            with self.assertRaises(ResolveError, msg=text):
+                PLANT.resolve(text)
+
+    def test_b02_several_assets_or_attributes_in_one_signal_are_refused(self):
+        for text in ("compactor 1 amps and compactor 2 amps", "screen overs", "compactor 1 temp amps"):
+            with self.assertRaises(ResolveError, msg=text):
+                PLANT.resolve(text)
+
+    def test_b03_ambiguous_or_unknown_numbered_asset_says_so(self):
+        for text in ("compactor amps", "compactor 3 amps", "the weighbelt"):
+            with self.assertRaises(ResolveError) as ctx:
+                PLANT.resolve(text)
+            self.assertIn("does not name one asset", str(ctx.exception))
+        with self.assertRaises(ToolError):
+            self.call("current_status", asset="compactor")
+
+    def test_b04_period_outside_history_is_refused(self):
+        for start, end in (("2031-03-01", "2031-03-31"), ("2019-01-01", "2019-02-01")):
+            with self.assertRaises(ToolError) as ctx:
+                self.call("statistics", signal="product tph", start=start, end=end)
+            self.assertIn("outside the history", str(ctx.exception))
+        with self.assertRaises(ToolError):
+            self.call("current_status", asset="compactor 1", at="2026-12-25")
+
+    def test_b05_period_running_past_now_is_cut_and_said(self):
+        r = self.call("statistics", signal="compactor 1 amps", start="*-7d", end="*+30d")
+        self.assertEqual(r["period"], "2026-11-24 00:00 to 2026-12-01 00:00")
+        self.assertIn("important", r)
+
+    def test_b06_statistics_min_max_are_exact(self):
+        week = self.data.loc["2026-11-24":"2026-11-30 23:59", "DEMO.CP301.AMPS"]
+        r = self.call("statistics", signal="compactor 1 amps", start="*-7d")
+        self.assertEqual(r["maximum"], round(week.max(), 2))
+        self.assertEqual(r["minimum"], round(week.min(), 2))
+        self.assertEqual(r["average"], round(week.mean(), 2))
+
+    def test_b07_trend_over_all_data_has_exact_min_max(self):
+        d = self.data["DEMO.CP301.AMPS"] - self.data["DEMO.CP302.AMPS"]
+        r = self.call("trend", signals=["compactor 1 amps - compactor 2 amps"], start="all")
+        st = r["statistics"][0]
+        self.assertEqual((st["minimum"], st["maximum"]), (round(d.min(), 2), round(d.max(), 2)))
+        self.assertEqual(st["time_of_max"], d.idxmax().strftime("%Y-%m-%d %H:%M"))
+
+    def test_b08_division_by_zero_is_an_error(self):
+        with self.assertRaises(ToolError):
+            self.call("statistics", signal="compactor 1 amps / 0", start="*-7d")
+
+    def test_b09_median_std_and_total(self):
+        week = self.data.loc["2026-11-24":"2026-11-30 23:59", "DEMO.EL101.AMPS"]
+        r = self.call("statistics", signal="elevator amps", start="*-7d")
+        self.assertEqual(r["median"], round(week.median(), 2))
+        self.assertEqual(r["std_dev"], round(week.std(), 2))
+        day = self.data.loc["2026-11-30", "DEMO.WB502.TPH"]
+        r = self.call("statistics", signal="product tph", start="2026-11-30", end="2026-11-30")
+        self.assertTrue(r["total_over_period"].startswith(f"{round(day.mean() * 24, 1)} t"), r["total_over_period"])
+
+    def test_b10_statistics_while_running(self):
+        day = self.data.loc["2025-11-10", "DEMO.CP302.AMPS"]
+        r = self.call("statistics", signal="compactor 2 amps", start="2025-11-10", end="2025-11-10",
+                      running_only=True)
+        self.assertIn("running_only", r)
+        self.assertGreater(r["average"], round(day.mean(), 2))
+        self.assertGreater(r["minimum"], 50)
+
+
 class FakeLLM:
     """Plays back scripted replies so the loop can be tested without a model."""
     model = "fake"
