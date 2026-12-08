@@ -10,6 +10,7 @@ Charts go straight to the chat window and are never sent to the LLM.
 """
 
 import io
+import re
 
 import matplotlib
 
@@ -85,6 +86,23 @@ def _thin(df, n=MAX_SCATTER):
     return df.iloc[np.linspace(0, len(df) - 1, n).astype(int)]
 
 
+def _origin(step, start):
+    """Bins start at the period start; whole days are already aligned to midnight."""
+    return {} if pd.Timedelta(step) >= pd.Timedelta("1D") else {"origin": start}
+
+
+def _pi_units(value):
+    """Accept '*-2y' and '*-1mo' too: years as 365 days, months as 30 days."""
+    if not isinstance(value, str):
+        return value
+    m = re.fullmatch(r"\s*\*\s*([+-])\s*(\d+(?:\.\d+)?)\s*(y|yr|yrs|year|years|mo|mon|month|months)\s*", value)
+    if not m:
+        return value
+    sign, amount, unit = m.groups()
+    days = float(amount) * (365 if unit.startswith("y") else 30)
+    return f"*{sign}{days:g}d"
+
+
 class Line:
     """One plotted or analysed series: a signal or a formula of signals, maybe smoothed."""
 
@@ -105,6 +123,7 @@ class Toolbox:
         end = end or "*"
         if str(start).strip().lower() in ("all", "*-all", "everything", "beginning", "start", "first"):
             start = getattr(self.src, "data_start", None) or "*-365d"   # "all the data"
+        start, end = _pi_units(start), _pi_units(end)
         try:
             s, e = self.src._times(start, end)
         except Exception:
@@ -329,13 +348,13 @@ class Toolbox:
                     a = ln.attribute
                     digital = a is not None and a.states
                     if banded and not digital:
-                        g = ln.series.resample(step, origin=s, label="left")
+                        g = ln.series.resample(step, label="left", **_origin(step, s))
                         avg = g.mean()
                         p_ = ax.plot(avg.index, avg.values, lw=1, label=f"{ln.label} ({step} average)")
                         ax.fill_between(avg.index, g.min().values, g.max().values, color=p_[0].get_color(),
                                         alpha=0.3, lw=0, label=f"{step} min to max")
                     else:
-                        ser = ln.series.resample(step, origin=s).last() if banded else ln.series
+                        ser = ln.series.resample(step, **_origin(step, s)).last() if banded else ln.series
                         ax.plot(ser.index, ser.values, lw=1, label=ln.label,
                                 drawstyle="steps-post" if digital else "default")
                     if a is None:
@@ -396,7 +415,7 @@ class Toolbox:
             label, unit = sig.label, sig.attribute.unit
         else:   # a formula: compute it on a fine grid, then summarise per interval
             line = self._line(signal, s, e, self._step(s, e, max_points=200000), smoothing)
-            g = line.series.resample(step, origin=s, label="left")
+            g = line.series.resample(step, label="left", **_origin(step, s))
             table = pd.DataFrame({"AVERAGE": g.mean(), "MINIMUM": g.min(), "MAXIMUM": g.max()})
             table = table[table.index < e].dropna(how="all")
             label, unit = line.label, line.unit

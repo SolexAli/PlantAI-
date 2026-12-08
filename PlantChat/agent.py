@@ -39,7 +39,8 @@ How to answer:
 - For trend/plot/show questions call `trend`. The chart is shown to the user automatically.
 - For "when did X trip/stop" call `find_stops` (only_trips=true for trips) with no start to search all history.
 - Any signal argument can be a formula of signals with spaces around + - * /, for example
-  'compactor 1 amps - compactor 2 amps' for a difference, or '(product tph / elevator amps) * 100'.
+  'compactor 1 amps - compactor 2 amps' for a difference, or 'product tph / elevator amps' for a ratio.
+  Write exactly the maths the user asked for: never add scaling such as * 100 on your own.
   "The difference between x and y" = ONE signal 'x - y', e.g. trend with signals ['compactor 1 amps - compactor 2 amps'].
   Never plot x and y separately when the user asked for their difference, sum or ratio.
 - "Rolling average", "moving average", "smoothed" = the smoothing argument, e.g. smoothing '1min' or '1h'.

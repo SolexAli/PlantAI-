@@ -133,6 +133,9 @@ class TestBlocks(unittest.TestCase):
         result, _ = self.tb.trend(["compactor 1 amps - compactor 2 amps"], "all")   # "all the data"
         self.assertTrue(result["period"].startswith(str(self.tb.src.data_start)[:10]))
         self.assertEqual(len(result["lines_plotted"]), 1)
+        result, _ = self.tb.trend(["compactor 1 amps"], "*-2y")
+        self.assertTrue(result["period"].startswith("2024-12-01"))
+        self.assertEqual(self.tb._times("*-1mo", "*")[0].strftime("%Y-%m-%d"), "2026-11-01")
 
     def test_correlate_regression_fits(self):
         r, charts = self.tb.correlate("screen load", "elevator amps", "*-7d", find_lag=True, max_lag="30min")
