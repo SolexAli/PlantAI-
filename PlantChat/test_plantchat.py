@@ -257,6 +257,11 @@ class TestAgent(unittest.TestCase):
         # the error was sent back to the model as a tool message
         self.assertIn("No asset matches", llm.seen[1][-1]["content"])
 
+    def test_latex_becomes_plain_text(self):
+        from agent import _plain_maths
+        out = _plain_maths(r"$[Amps] = -3.3 + 0.43 \times [Load] \left(x\right)$, R^2 0.72, costs $5")
+        self.assertEqual(out, "[Amps] = -3.3 + 0.43 × [Load] (x), R² 0.72, costs $5")
+
     def test_argument_types_are_fixed(self):
         tb = Toolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))
         llm = FakeLLM([

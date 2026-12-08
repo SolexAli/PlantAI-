@@ -61,7 +61,20 @@ How to answer:
 
 
 def _strip_think(text):
-    return re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
+    return _plain_maths(re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip())
+
+
+def _plain_maths(text):
+    """Small models write LaTeX ($x \\times y$) even when told not to; the chat shows plain text."""
+    text = re.sub(r"\\text\{([^}]*)\}", r"\1", text)
+    text = re.sub(r"\\frac\{([^}]*)\}\{([^}]*)\}", r"(\1)/(\2)", text)
+    for latex, plain in (("\\left", ""), ("\\right", ""), ("\\times", "×"), ("\\cdot", "·"), ("\\%", "%"),
+                         ("\\approx", "≈"), ("\\leq", "≤"), ("\\geq", "≥"), ("\\le", "≤"), ("\\ge", "≥"),
+                         ("\\pm", "±"), ("\\,", " "), ("^{2}", "²"), ("^2", "²")):
+        text = text.replace(latex, plain)
+    text = re.sub(r"\$\$(.+?)\$\$", r"\1", text, flags=re.S)
+    text = re.sub(r"(?<![\w$])\$([^$\n]+?)\$(?![\w])", r"\1", text)   # $...$ but not prices like $5
+    return text
 
 
 class Agent:
