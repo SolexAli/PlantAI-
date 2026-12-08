@@ -105,6 +105,50 @@ def _pi_units(value):
     return f"*{sign}{days:g}d"
 
 
+def _interval(text):
+    """'1h', '1d', '7d', '1w' as a Timedelta; '1mo', 'month', '1M' as calendar months ('MS')."""
+    t = str(text).strip()
+    m = re.fullmatch(r"(\d*)\s*(mo|mon|mons|month|months|monthly|M)", t)
+    if m:
+        return f"{m.group(1) or 1}MS"
+    m = re.fullmatch(r"(\d*)\s*(y|yr|year|years|yearly)", t, flags=re.I)
+    if m:
+        return f"{m.group(1) or 1}YS"
+    t = {"hourly": "1h", "daily": "1d", "weekly": "7d", "day": "1d", "hour": "1h", "week": "7d"}.get(t.lower(), t)
+    try:
+        step = pd.Timedelta(t)
+    except Exception:
+        raise ToolError(f"Bad interval {text!r}. Use e.g. '1h', '12h', '1d', '7d' or '1mo'.")
+    if step <= pd.Timedelta(0):
+        raise ToolError(f"Bad interval {text!r}: it must be longer than zero.")
+    return step
+
+
+def _unit_key(u):
+    u = str(u or "").strip().lower().replace("°", "deg").replace(" ", "")
+    return {"c": "degc", "degreesc": "degc", "celsius": "degc", "f": "degf", "fahrenheit": "degf", "kelvin": "k",
+            "tph": "t/h", "tonnes/h": "t/h", "tons/h": "t/h", "t/hr": "t/h", "amps": "a", "amp": "a",
+            "tpd": "t/d", "t/day": "t/d", "inch": "in", "inches": "in", "percent": "%"}.get(u, u)
+
+
+# (from, to): (factor, offset), value_to = value_from * factor + offset
+UNIT_CONVERSIONS = {
+    ("bar", "psi"): (14.5038, 0), ("bar", "kpa"): (100, 0), ("bar", "mpa"): (0.1, 0), ("bar", "pa"): (1e5, 0),
+    ("psi", "bar"): (1 / 14.5038, 0), ("kpa", "bar"): (0.01, 0),
+    ("degc", "degf"): (1.8, 32), ("degc", "k"): (1, 273.15), ("degf", "degc"): (1 / 1.8, -32 / 1.8),
+    ("t/h", "kg/s"): (1000 / 3600, 0), ("t/h", "kg/h"): (1000, 0), ("t/h", "t/d"): (24, 0),
+    ("t/h", "kg/min"): (1000 / 60, 0), ("a", "ma"): (1000, 0), ("ma", "a"): (0.001, 0),
+    ("mm", "in"): (1 / 25.4, 0), ("mm", "cm"): (0.1, 0), ("mm", "m"): (0.001, 0), ("in", "mm"): (25.4, 0),
+}
+
+
+WHOLE_PLANT_WORDS = {"plant", "circuit", "site", "everything", "all", "whole", "entire", "line", "process"}
+
+
+def _norm_words(text):
+    return set(re.findall(r"[a-z]+", str(text).lower()))
+
+
 class Line:
     """One plotted or analysed series: a signal or a formula of signals, maybe smoothed."""
 
@@ -137,12 +181,16 @@ class Toolbox:
         start, end = _pi_units(start), _pi_units(end)
         if isinstance(end, str) and re.fullmatch(r"\s*\d{4}-\d{2}-\d{2}\s*", end):
             # a date with no time as the end means the whole of that day ("Nov 1 to Nov 30")
-            end = (pd.Timestamp(end.strip()) + pd.Timedelta("1D")).strftime("%Y-%m-%d")
+            try:
+                end = (pd.Timestamp(end.strip()) + pd.Timedelta("1D")).strftime("%Y-%m-%d")
+            except Exception:
+                raise ToolError(f"{end!r} is not a real date. Ask the user which date they mean.")
         try:
             s, e = self.src._times(start, end)
         except Exception:
-            raise ToolError(f"Could not read the time range start={start!r} end={end!r}. "
-                            "Use PI-style times like '*-7d', '*' or dates like '2026-11-01 06:00'.")
+            raise ToolError(f"Could not read the time range start={start!r} end={end!r}: not a real date or time? "
+                            "Use PI-style times like '*-7d', '*' or dates like '2026-11-01 06:00'. If the user gave "
+                            "a date that does not exist, ask them which date they mean.")
         if s >= e:
             raise ToolError(f"start {_fmt_time(s)} is not before end {_fmt_time(e)}. Ask the user which period "
                             "they mean instead of guessing.")
@@ -386,11 +434,16 @@ class Toolbox:
             line.series = line.series[line.series.index < e]
         return line
 
+    def _exact(self, text, s, e, smoothing, unit):
+        line = self._stats_line(text, s, e, smoothing)
+        self._convert(line, unit)
+        return line
+
     def _period(self, start, end, default="*-30d"):
         return self._times(start, end, default)
 
     # -- block 1: trend --------------------------------------------------------
-    def trend(self, signals, start=None, end=None, smoothing=None):
+    def trend(self, signals, start=None, end=None, smoothing=None, unit=None):
         if isinstance(signals, str):
             signals = [signals]
         if not signals:
@@ -406,6 +459,7 @@ class Toolbox:
         if not banded:
             step = fine      # few enough points to draw them all
         lines = [self._line(t, s, e, fine, smoothing) for t in signals]
+        conversions = [c for c in (self._convert(ln, unit) for ln in lines) if c] if unit else []
 
         # one panel per unit so different scales don't squash each other
         units = list(dict.fromkeys(ln.unit for ln in lines))
@@ -454,61 +508,74 @@ class Toolbox:
             "lines_plotted": [ln.label for ln in lines],
             "data_step": _td_text(fine),
             "statistics": [self._stats(ln if pd.Timedelta(fine) <= pd.Timedelta(STATS_STEP)
-                                       else self._stats_line(t, s, e, smoothing)) for ln, t in zip(lines, signals)],
+                                       else self._exact(t, s, e, smoothing, unit)) for ln, t in zip(lines, signals)],
         }
+        if conversions:
+            result["unit_conversion"] = conversions
         notes = [ln.note for ln in lines if ln.note]
         if notes:
             result["note"] = notes[0]
         return result, [png]
 
     # -- block 2: statistics -----------------------------------------------------
-    def statistics(self, signal, start=None, end=None, interval=None, smoothing=None, running_only=False):
+    def statistics(self, signal, start=None, end=None, interval=None, smoothing=None, running_only=False, unit=None):
         s, e = self._times(start, end, "*-1d")
-        if not interval:
-            line = self._stats_line(signal, s, e, smoothing)
-            kept = None
-            if running_only and len(line.series) > 1:
-                step = line.series.index[1] - line.series.index[0]
-                mask, used = self._running_mask([line], s, e, step)
-                mask = mask.reindex(line.series.index).fillna(True).astype(bool)
-                line.series = line.series[mask]
-                kept = (f"only the {_round(100 * mask.mean(), 1)}% of the period when {used} was running"
-                        if used else "no running signal for this asset, so all data was used")
-            out = {"period": f"{_fmt_time(s)} to {_fmt_time(e)}", **self._stats(line)}
-            if kept:
-                out["running_only"] = kept
-            if line.note:
-                out["note"] = line.note
-            return out, []
-        try:
-            step = pd.Timedelta(interval)
-        except Exception:
-            raise ToolError(f"Bad interval {interval!r}. Use e.g. '1h', '12h', '1d', '7d'.")
-        if (e - s) / step > MAX_ROWS:
-            raise ToolError(f"That gives {int((e - s) / step)} rows. Use a longer interval (max {MAX_ROWS} rows).")
-        try:
-            expr = an.parse_expression(str(signal))
-        except AnalysisError as exc:
-            raise ToolError(str(exc))
-        if expr.is_single and not smoothing:
-            sig = self._signal(signal)
-            table = self.src.summaries(sig.tag, s, e, step, ["AVERAGE", "MINIMUM", "MAXIMUM"])
-            label, unit = sig.label, sig.attribute.unit
-        else:   # a formula: compute it on a fine grid, then summarise per interval
-            line = self._line(signal, s, e, self._step(s, e, max_points=200000), smoothing)
-            g = line.series.resample(step, label="left", **_origin(step, s))
-            table = pd.DataFrame({"AVERAGE": g.mean(), "MINIMUM": g.min(), "MAXIMUM": g.max()})
-            table = table[table.index < e].dropna(how="all")
-            label, unit = line.label, line.unit
-        rows = [{"from": _fmt_time(t), "average": _round(r.AVERAGE), "minimum": _round(r.MINIMUM),
-                 "maximum": _round(r.MAXIMUM)} for t, r in table.iterrows()]
-        whole = self.statistics(signal, start, end, None, smoothing)[0]   # so the model never averages rows itself
-        overall = {k: whole[k] for k in ("average", "minimum", "maximum", "time_of_max", "time_of_min") if k in whole}
-        return {"signal": label, "unit": unit, "period": f"{_fmt_time(s)} to {_fmt_time(e)}",
-                "whole_period": overall, "interval": interval, "rows": rows}, []
+        step = _interval(interval) if interval else None
+        if step is not None:
+            n = len(pd.date_range(s, e, freq=step, inclusive="left")) if isinstance(step, str) else int(-(-(e - s) // step))
+            if n > MAX_ROWS:
+                raise ToolError(f"interval {interval} gives {n} rows, more than {MAX_ROWS}. For one figure over the "
+                                f"whole period (an average, a total, a percentage) leave interval out. For a table, "
+                                f"use a longer interval such as '1mo' or '7d', or a shorter period.")
+        line = self._stats_line(signal, s, e, smoothing)
+        kept = None
+        if running_only and len(line.series) > 1:
+            grid = line.series.index[1] - line.series.index[0]
+            mask, used = self._running_mask([line], s, e, grid)
+            mask = mask.reindex(line.series.index).fillna(True).astype(bool)
+            line.series = line.series[mask]
+            kept = (f"only the {_round(100 * mask.mean(), 1)}% of the period when {used} was running"
+                    if used else "no running signal for this asset, so all data was used")
+        converted = self._convert(line, unit)
+        whole = {"period": f"{_fmt_time(s)} to {_fmt_time(e)}", **self._stats(line)}
+        for k, v in (("running_only", kept), ("unit_conversion", converted), ("note", line.note)):
+            if v:
+                whole[k] = v
+        if step is None:
+            return whole, []
+        g = line.series.resample(step, label="left", **({} if isinstance(step, str) else _origin(step, s)))
+        table = pd.DataFrame({"AVERAGE": g.mean(), "MINIMUM": g.min(), "MAXIMUM": g.max()})
+        rows = [{"from": _fmt_time(max(t, s)), "average": _round(r.AVERAGE), "minimum": _round(r.MINIMUM),
+                 "maximum": _round(r.MAXIMUM)} for t, r in table.iterrows() if t < e]
+        overall = {k: whole[k] for k in ("average", "minimum", "maximum", "time_of_max", "time_of_min", "median",
+                                          "total_over_period", "percent_time_in_state") if k in whole}
+        out = {"signal": line.label, "unit": line.unit, "period": whole["period"],
+               "whole_period": overall, "interval": interval, "rows": rows,
+               "how_to_answer": "the user asked per interval: list every row (from, and the figure asked for)"}
+        for k in ("running_only", "unit_conversion", "note"):
+            if k in whole:
+                out[k] = whole[k]
+        return out, []
+
+    def _convert(self, line, unit):
+        """Convert a line to another unit ('psi', 'degF', 't/d') with a fixed table. Returns a note."""
+        if not unit or _unit_key(unit) == _unit_key(line.unit):
+            return None
+        rule = UNIT_CONVERSIONS.get((_unit_key(line.unit), _unit_key(unit)))
+        if rule is None:
+            raise ToolError(f"Cannot convert {line.unit or 'this signal'} to {unit}. Known conversions from "
+                            f"{line.unit}: {sorted(t for f, t in UNIT_CONVERSIONS if f == _unit_key(line.unit)) or 'none'}. "
+                            "Tell the user the value in its own unit instead.")
+        factor, offset = rule
+        line.series = line.series * factor + offset
+        old = line.unit
+        line.unit, line.attribute = unit, None
+        return f"converted from {old} to {unit}: value x {factor:g}" + (f" + {offset:g}" if offset else "")
 
     # -- block 3: stops and trips -----------------------------------------------
     def find_stops(self, asset, start=None, end=None, only_trips=False, min_minutes=5):
+        if _norm_words(asset) & WHOLE_PLANT_WORDS and not self.plant.assets_in(asset, by_type=False):
+            return self._whole_plant_stops(start, end, min_minutes)
         a = self._asset(asset)
         attr = a.primary()
         if attr is None:
@@ -547,6 +614,61 @@ class Toolbox:
                   "period": f"{_fmt_time(s)} to {_fmt_time(e)}",
                   "what": "trips (stop after exceeding trip limit)" if only_trips else "all stops",
                   "count": len(events)}
+        if len(events) > MAX_ROWS:
+            result["note"] = f"showing the last {MAX_ROWS} of {len(events)}"
+        result["events"] = events[-MAX_ROWS:]
+        return result, []
+
+    def _whole_plant_stops(self, start, end, min_minutes=5):
+        """Times when the whole plant was down: every asset stopped, or only running empty because
+        everything feeding it (by the plant model's material links, recycles left out) was stopped."""
+        s, e = self._times(start, end, getattr(self.src, "data_start", None) or "*-30d")
+        stopped, watched = {}, []
+        for a in self.plant.assets:
+            attr = a.primary()
+            if attr is None or (not attr.states and not attr.normal_range):
+                continue
+            ser = self.src.interpolated_values(attr.tag, s, e, "1min")
+            if attr.states:
+                stopped[a.id] = ~(ser.fillna(1) > 0)
+            else:
+                stopped[a.id] = ~(ser.fillna(attr.normal_range[0]) > 0.2 * attr.normal_range[0])
+            watched.append(a.name)
+        if not stopped:
+            raise ToolError("No asset has a running signal, so whole-plant stops cannot be found.")
+        feeders = {}
+        for l in self.plant.links:
+            if not l.get("recycle") and l["from"] in stopped and l["to"] in stopped:
+                feeders.setdefault(l["to"], []).append(l["from"])
+        memo = {}
+
+        def down(aid, seen=()):
+            if aid not in memo:
+                own = stopped[aid]
+                ups = [f for f in feeders.get(aid, []) if f not in seen]
+                if ups:
+                    starved = pd.concat([down(f, seen + (aid,)) for f in ups], axis=1).all(axis=1)
+                    own = own | starved
+                memo[aid] = own
+            return memo[aid]
+
+        everything = pd.concat([down(aid) for aid in stopped], axis=1)
+        plant_down = everything.all(axis=1)
+        run_id = (plant_down != plant_down.shift()).cumsum()
+        events = []
+        for _, block in plant_down[plant_down].groupby(run_id[plant_down]):
+            t0, t1 = block.index[0], block.index[-1] + pd.Timedelta("1min")
+            if t1 - t0 >= pd.Timedelta(minutes=min_minutes):
+                events.append({"stopped_at": _fmt_time(t0),
+                               "restarted_at": _fmt_time(t1) if t1 < e else "still stopped",
+                               "duration": _duration(t1 - t0)})
+        result = {"asset": "whole plant (every asset stopped or starved of feed)", "watched_assets": watched,
+                  "period": f"{_fmt_time(s)} to {_fmt_time(e)}", "count": len(events)}
+        if events:
+            result["last_stop"] = events[-1]
+            longest = max(events, key=lambda x: (pd.Timestamp(x["restarted_at"]) if x["restarted_at"] != "still stopped"
+                                                 else e) - pd.Timestamp(x["stopped_at"]))
+            result["longest_stop"] = longest
         if len(events) > MAX_ROWS:
             result["note"] = f"showing the last {MAX_ROWS} of {len(events)}"
         result["events"] = events[-MAX_ROWS:]
@@ -835,6 +957,8 @@ TIME_HELP = ("PI-style time: '*' = now, '*-7d', '*-12h', a date like '2026-11-01
 SIGNAL_HELP = ("A signal in plain words, e.g. 'compactor 1 amps', or a formula of signals with spaces around "
                "+ - * /, e.g. 'compactor 1 amps - compactor 2 amps'.")
 SMOOTH_HELP = "Optional rolling average window applied first, e.g. '1min', '15min', '1h'."
+UNIT_HELP = ("Optional unit to convert to when the user asks for another unit, e.g. 'psi', 'kPa', 'degF', "
+             "'kg/s', 't/d'. The conversion is done for you: never convert numbers yourself.")
 RUNNING_HELP = "Default true: leave out times when the equipment was stopped. false = use all data."
 
 TOOL_SCHEMAS = [
@@ -849,6 +973,7 @@ TOOL_SCHEMAS = [
             "start": {"type": "string", "description": "Start time. " + TIME_HELP},
             "end": {"type": "string", "description": "End time, default '*'. " + TIME_HELP},
             "smoothing": {"type": "string", "description": SMOOTH_HELP},
+            "unit": {"type": "string", "description": UNIT_HELP},
         }, "required": ["signals", "start"]}}},
     {"type": "function", "function": {
         "name": "statistics",
@@ -858,10 +983,13 @@ TOOL_SCHEMAS = [
             "signal": {"type": "string", "description": SIGNAL_HELP},
             "start": {"type": "string", "description": "Start time. " + TIME_HELP},
             "end": {"type": "string", "description": "End time, default '*'. " + TIME_HELP},
-            "interval": {"type": "string", "description": "Optional, e.g. '1h', '12h', '1d', '7d'."},
+            "interval": {"type": "string", "description": "Only for a table of one row per interval ('hourly', "
+                                                          "'daily', 'per month'), e.g. '1h', '1d', '7d', '1mo'. Leave "
+                                                          "out for one figure over the whole period."},
             "smoothing": {"type": "string", "description": SMOOTH_HELP},
             "running_only": {"type": "boolean", "description": "true = only times when the equipment was running "
                                                                   "('while running', 'excluding stops'). Default false."},
+            "unit": {"type": "string", "description": UNIT_HELP},
         }, "required": ["signal", "start"]}}},
     {"type": "function", "function": {
         "name": "correlate",
@@ -914,7 +1042,8 @@ TOOL_SCHEMAS = [
         "description": "Find when an asset stopped or tripped, how long for, and whether the whole circuit was down. "
                        "Use for 'when did X trip/stop/go down' questions. Leave start empty to search all history.",
         "parameters": {"type": "object", "properties": {
-            "asset": {"type": "string", "description": "Asset in plain words, e.g. 'compactor 2'."},
+            "asset": {"type": "string", "description": "Asset in plain words, e.g. 'compactor 2', or 'whole plant' "
+                                                       "for times when everything was down at once."},
             "start": {"type": "string", "description": "Optional start time. " + TIME_HELP},
             "end": {"type": "string", "description": "Optional end time. " + TIME_HELP},
             "only_trips": {"type": "boolean", "description": "true = only stops caused by exceeding the trip limit."},
