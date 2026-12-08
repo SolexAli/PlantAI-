@@ -21,6 +21,9 @@ from app import build  # noqa: E402
 
 # (question, block the model should call)
 QUESTIONS = [
+    # Ali's acceptance test (typos kept): must be ONE formula line over the whole history
+    ("take the diffrence between two compactor motor amps and trend that over all the data and then give me the graph",
+     "trend"),
     ("Take compactor 1 amps minus compactor 2 amps and plot the difference over the last two years", "trend"),
     ("Plot compactor 1 amps with a 15 minute rolling average for the last 2 days", "trend"),
     ("Use a 1 minute rolling average on screen load and see how it correlates with elevator amps over the last week",

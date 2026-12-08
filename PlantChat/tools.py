@@ -103,6 +103,8 @@ class Toolbox:
     def _times(self, start, end, default_start="*-1d"):
         start = start or default_start
         end = end or "*"
+        if str(start).strip().lower() in ("all", "*-all", "everything", "beginning", "start", "first"):
+            start = getattr(self.src, "data_start", None) or "*-365d"   # "all the data"
         try:
             s, e = self.src._times(start, end)
         except Exception:
@@ -310,7 +312,10 @@ class Toolbox:
             raise ToolError("At most 6 signals on one trend.")
         s, e = self._times(start, end, "*-1d")
         step = _pick_interval(s, e)
-        lines = [self._line(t, s, e, step, smoothing) for t in signals]
+        # read on a finer grid so min/max and statistics don't miss short peaks, draw at `step`
+        fine = _pick_interval(s, e, 200000)
+        lines = [self._line(t, s, e, fine, smoothing) for t in signals]
+        banded = fine != step
 
         # one panel per unit so different scales don't squash each other
         units = list(dict.fromkeys(ln.unit for ln in lines))
@@ -322,8 +327,17 @@ class Toolbox:
                 same = [x for x in lines if x.unit == unit]
                 for ln in same:
                     a = ln.attribute
-                    ax.plot(ln.series.index, ln.series.values, lw=1, label=ln.label,
-                            drawstyle="steps-post" if a is not None and a.states else "default")
+                    digital = a is not None and a.states
+                    if banded and not digital:
+                        g = ln.series.resample(step, origin=s, label="left")
+                        avg = g.mean()
+                        p_ = ax.plot(avg.index, avg.values, lw=1, label=f"{ln.label} ({step} average)")
+                        ax.fill_between(avg.index, g.min().values, g.max().values, color=p_[0].get_color(),
+                                        alpha=0.3, lw=0, label=f"{step} min to max")
+                    else:
+                        ser = ln.series.resample(step, origin=s).last() if banded else ln.series
+                        ax.plot(ser.index, ser.values, lw=1, label=ln.label,
+                                drawstyle="steps-post" if digital else "default")
                     if a is None:
                         continue
                     if a.normal_range and len(same) == 1:
@@ -339,13 +353,16 @@ class Toolbox:
                 ax.grid(alpha=0.3)
                 ax.legend(loc="upper left", fontsize=8)
             smooth_txt = f", {smoothing} rolling average" if smoothing and not lines[0].note else ""
-            axes[0, 0].set_title(f"{_fmt_time(s)}  to  {_fmt_time(e)}   ({step} interpolated{smooth_txt})", fontsize=9)
+            grid_txt = f"{fine} data, {step} min/max band" if banded else f"{step} interpolated"
+            axes[0, 0].set_title(f"{_fmt_time(s)}  to  {_fmt_time(e)}   ({grid_txt}{smooth_txt})", fontsize=9)
             axes[-1, 0].xaxis.set_major_formatter(mdates.ConciseDateFormatter(mdates.AutoDateLocator()))
             png = self._png(fig)
 
         result = {
             "period": f"{_fmt_time(s)} to {_fmt_time(e)}",
             "chart": "shown to the user",
+            "lines_plotted": [ln.label for ln in lines],
+            "data_step": _td_text(fine),
             "statistics": [self._stats(ln) for ln in lines],
         }
         notes = [ln.note for ln in lines if ln.note]
@@ -710,7 +727,8 @@ class Toolbox:
 
 
 # --- tool schemas for the LLM (JSON Schema, the format Ollama and OpenAI use) ---
-TIME_HELP = "PI-style time: '*' = now, '*-7d', '*-12h', or a date like '2026-11-01' or '2026-11-01 06:00'."
+TIME_HELP = ("PI-style time: '*' = now, '*-7d', '*-12h', a date like '2026-11-01' or '2026-11-01 06:00', "
+             "or 'all' for the start of the history.")
 SIGNAL_HELP = ("A signal in plain words, e.g. 'compactor 1 amps', or a formula of signals with spaces around "
                "+ - * /, e.g. 'compactor 1 amps - compactor 2 amps'.")
 SMOOTH_HELP = "Optional rolling average window applied first, e.g. '1min', '15min', '1h'."

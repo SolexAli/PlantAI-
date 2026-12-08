@@ -130,6 +130,9 @@ class TestBlocks(unittest.TestCase):
         self.assertEqual(st["tags"], ["DEMO.CP301.AMPS", "DEMO.CP302.AMPS"])
         self.assertIn("15min avg", st["signal"])
         self.assertEqual(len(charts), 1)
+        result, _ = self.tb.trend(["compactor 1 amps - compactor 2 amps"], "all")   # "all the data"
+        self.assertTrue(result["period"].startswith(str(self.tb.src.data_start)[:10]))
+        self.assertEqual(len(result["lines_plotted"]), 1)
 
     def test_correlate_regression_fits(self):
         r, charts = self.tb.correlate("screen load", "elevator amps", "*-7d", find_lag=True, max_lag="30min")
