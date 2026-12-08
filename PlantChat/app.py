@@ -274,7 +274,8 @@ def main():
     win = cfg.get("window", {})
     bg = "#1a1b1e" if win.get("dark", True) else "#f7f7f5"
     webview.create_window("PlantChat", page, width=win.get("width", 1280), height=win.get("height", 820),
-                          min_size=(760, 560), on_top=win.get("on_top", False), background_color=bg)
+                          min_size=(760, 560), on_top=win.get("on_top", False), background_color=bg,
+                          maximized=win.get("maximized", True))
     webview.start()
     server.shutdown()
 

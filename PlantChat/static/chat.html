@@ -208,7 +208,7 @@ function addBot() {
   m.innerHTML = `<div class="avatar">${BOT_ICON}</div><div class="answer"><div class="typing"><i></i><i></i><i></i><span></span></div></div>`;
   msgs.appendChild(m); scroll();
   const t0 = Date.now(), span = m.querySelector(".typing span");
-  const timer = setInterval(() => { const s = Math.round((Date.now() - t0) / 1000); span.textContent = s > 2 ? `${s} s` : ""; }, 500);
+  const timer = setInterval(() => { const s = Math.round((Date.now() - t0) / 1000); span.textContent = s < 2 ? "Thinking…" : `Working on it… ${s} s`; }, 500);
   return { el: m.querySelector(".answer"), stop: () => clearInterval(timer) };
 }
 
