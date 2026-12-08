@@ -51,6 +51,8 @@
   .saved { font-size: 12px; color: var(--muted); }
 
   main { display: grid; grid-template-columns: 240px 1fr 310px; min-height: 0; }
+  @media (max-width: 1100px) { main { grid-template-columns: 190px 1fr 250px; } .row3 { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 820px) { main { grid-template-columns: 160px minmax(260px, 1fr) 220px; } .row { grid-template-columns: 1fr; } }
   aside { overflow-y: auto; min-height: 0; padding: 14px; }
   aside::-webkit-scrollbar, .scroll::-webkit-scrollbar { width: 10px; }
   aside::-webkit-scrollbar-thumb, .scroll::-webkit-scrollbar-thumb { background: var(--line); border-radius: 10px; border: 3px solid var(--bg); }
