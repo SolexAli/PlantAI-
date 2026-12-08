@@ -81,12 +81,14 @@
               background-image: radial-gradient(var(--grid) 1.2px, transparent 1.2px); }
   #viewport.panning { cursor: grabbing; }
   #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
-  #wires { position: absolute; left: 0; top: 0; overflow: visible; width: 1px; height: 1px; }
+  #wires, #labels { position: absolute; left: 0; top: 0; overflow: visible; width: 1px; height: 1px; }
   .wire { fill: none; stroke: var(--faint); stroke-width: 1.8; stroke-linejoin: miter; }
   .wire.recycle { stroke-dasharray: 6 5; }
   .wire-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; }
   .wire-g.sel .wire { stroke: var(--accent); stroke-width: 2.4; }
   .wire-g.bad .wire { stroke: var(--err); }
+  #labels { pointer-events: none; }
+  .wire-label.sel { fill: var(--accent); }
   .wire-label { font-size: 11px; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 4px; pointer-events: none; }
   .temp-wire { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 4; }
   .tile { position: absolute; width: 190px; background: var(--surface); border: 1px solid var(--line); border-radius: 13px;
@@ -166,7 +168,7 @@
   <div id="viewport">
     <div id="world"><svg id="wires"><defs>
       <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker>
-    </defs><g id="wireg"></g><path id="temp" class="temp-wire" d=""/></svg><div id="tiles"></div></div>
+    </defs><g id="wireg"></g><path id="temp" class="temp-wire" d=""/></svg><div id="tiles"></div><svg id="labels"></svg></div>
     <div class="empty" id="empty" style="display:none"><div>Drag a template here to add the first asset.<br><small>Then drag from the dot on a tile's right edge to another tile to link them.</small></div></div>
     <div class="help">Drag the background to pan · wheel to zoom · drag a tile's right dot to link · Del removes · Ctrl+Z undo</div>
     <div class="tools"><button class="btn" id="fit">Fit</button><button class="btn" id="tidy" title="Arrange tiles left to right by flow">Tidy</button></div>
@@ -369,25 +371,36 @@ function orthoPoints(sx, sy, tx, ty, s, t) {
   return [[sx, sy], [sx + STUB, sy], [sx + STUB, low], [tx - STUB, low], [tx - STUB, ty], [tx, ty]];
 }
 function polyline(pts) { return "M" + pts.map(p => p.join(",")).join(" L"); }
-function wirePath(s, t) {
-  const pts = orthoPoints(s.x + s.w, s.y + PORT_Y, t.x, t.y + PORT_Y, s, t);
-  let best = null;                                  // label goes above the longest horizontal run
-  for (let i = 1; i < pts.length; i++) {
-    const [a, b] = [pts[i - 1], pts[i]];
-    if (a[1] === b[1] && (!best || Math.abs(b[0] - a[0]) > best.len)) best = {len: Math.abs(b[0] - a[0]), x: (a[0] + b[0]) / 2, y: a[1]};
-  }
-  return {d: polyline(pts), lx: best.x, ly: best.y - 6};
+function hRuns(pts) {      // the horizontal runs of a route: {y, x0, x1}
+  const out = [];
+  for (let i = 1; i < pts.length; i++)
+    if (pts[i - 1][1] === pts[i][1]) out.push({y: pts[i][1], x0: Math.min(pts[i - 1][0], pts[i][0]), x1: Math.max(pts[i - 1][0], pts[i][0])});
+  return out;
 }
 function renderWires() {
-  const g = $("wireg"); g.innerHTML = "";
+  const g = $("wireg"); g.innerHTML = ""; $("labels").innerHTML = "";
+  const routes = model.links.map(l => {
+    const s = tileBox(l.from), t = tileBox(l.to);
+    return s && t ? orthoPoints(s.x + s.w, s.y + PORT_Y, t.x, t.y + PORT_Y, s, t) : null;
+  });
+  const runs = routes.map(r => r ? hRuns(r) : []);
   model.links.forEach((l, i) => {
-    const s = tileBox(l.from), t = tileBox(l.to); if (!s || !t) return;
-    const p = wirePath(s, t), isSel = sel?.kind === "link" && sel.id === i;
+    const pts = routes[i]; if (!pts) return;
+    const d = polyline(pts), isSel = sel?.kind === "link" && sel.id === i;
     const label = [l.stream, l.lag_min ? `${l.lag_min} min` : ""].filter(Boolean).join(" · ");
     const grp = document.createElementNS("http://www.w3.org/2000/svg", "g");
     grp.setAttribute("class", "wire-g" + (isSel ? " sel" : "") + (problemsFor("link:" + i).length ? " bad" : ""));
-    grp.innerHTML = `<path class="wire${l.recycle ? " recycle" : ""}" d="${p.d}" marker-end="url(#arrow)"/><path class="wire-hit" d="${p.d}"/>` +
-                    (label ? `<text class="wire-label" x="${p.lx}" y="${p.ly}" text-anchor="middle">${esc(label)}</text>` : "");
+    grp.innerHTML = `<path class="wire${l.recycle ? " recycle" : ""}" d="${d}" marker-end="url(#arrow)"/><path class="wire-hit" d="${d}"/>`;
+    if (label) {
+      // put the label on the longest run that no other link shares (links from or into the same
+      // tile share a run); labels sit in a layer above the tiles so they are never cut off
+      const shared = r => runs.some((rs, j) => j !== i && rs.some(o => o.y === r.y && o.x0 < r.x1 && o.x1 > r.x0));
+      const mine = runs[i].filter(r => !shared(r)), pick = (mine.length ? mine : runs[i]).reduce((a, b) => b.x1 - b.x0 > a.x1 - a.x0 ? b : a);
+      // too long for its run: start it just after the source port, or end it just before the arrow
+      const fits = label.length * 6.2 + 20 < pick.x1 - pick.x0, first = pick === runs[i][0];
+      const [x, anchor] = fits ? [(pick.x0 + pick.x1) / 2, "middle"] : first ? [pick.x0 + 10, "start"] : [pick.x1 - 14, "end"];
+      $("labels").insertAdjacentHTML("beforeend", `<text class="wire-label${isSel ? " sel" : ""}" x="${x}" y="${pick.y - 6}" text-anchor="${anchor}">${esc(label)}</text>`);
+    }
     grp.querySelector(".wire-hit").addEventListener("pointerdown", e => { e.stopPropagation(); select({kind: "link", id: i}); });
     g.append(grp);
   });
