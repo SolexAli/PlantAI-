@@ -270,6 +270,8 @@ class Toolbox:
             out["normal_range"] = [lo, hi]
             out["percent_time_above_normal"] = _round(100 * (s > hi).mean(), 1)
             out["percent_time_below_normal"] = _round(100 * (s < lo).mean(), 1)
+            out["minutes_above_normal"] = int(round((s > hi).sum() * self._step_minutes(s)))
+            out["minutes_below_normal"] = int(round((s < lo).sum() * self._step_minutes(s)))
             span = hi - lo
             if s.max() > hi:
                 out["maximum_above_normal_by"] = f"{_round(s.max() - hi, 1)} {a.unit} ({_round(100 * (s.max() - hi) / span)}% of the normal span)"
@@ -448,8 +450,9 @@ class Toolbox:
             signals = [signals]
         if not signals:
             raise ToolError("Give at least one signal, e.g. ['compactor 1 amps'].")
-        if len(signals) > 6:
-            raise ToolError("At most 6 signals on one trend.")
+        if len(signals) > 8:
+            raise ToolError(f"At most 8 signals on one trend, {len(signals)} given. Make two trend calls, "
+                            "so that no signal the user asked for is left out.")
         s, e = self._times(start, end, "*-1d")
         step = _pick_interval(s, e)
         # read on a finer grid so min/max and statistics don't miss short peaks, and draw the
@@ -507,8 +510,7 @@ class Toolbox:
             "chart": "shown to the user",
             "lines_plotted": [ln.label for ln in lines],
             "data_step": _td_text(fine),
-            "statistics": [self._stats(ln if pd.Timedelta(fine) <= pd.Timedelta(STATS_STEP)
-                                       else self._exact(t, s, e, smoothing, unit)) for ln, t in zip(lines, signals)],
+            "statistics": [self._stats(self._exact(t, s, e, smoothing, unit)) for t in signals],
         }
         if conversions:
             result["unit_conversion"] = conversions
@@ -518,7 +520,8 @@ class Toolbox:
         return result, [png]
 
     # -- block 2: statistics -----------------------------------------------------
-    def statistics(self, signal, start=None, end=None, interval=None, smoothing=None, running_only=False, unit=None):
+    def statistics(self, signal, start=None, end=None, interval=None, smoothing=None, running_only=False, unit=None,
+                   above=None, below=None):
         s, e = self._times(start, end, "*-1d")
         step = _interval(interval) if interval else None
         if step is not None:
@@ -538,6 +541,17 @@ class Toolbox:
                     if used else "no running signal for this asset, so all data was used")
         converted = self._convert(line, unit)
         whole = {"period": f"{_fmt_time(s)} to {_fmt_time(e)}", **self._stats(line)}
+        valid = line.series.dropna()
+        for word, limit, test in (("above", above, lambda v, x: v > x), ("below", below, lambda v, x: v < x)):
+            if limit in (None, ""):
+                continue
+            try:
+                x = float(limit)
+            except (TypeError, ValueError):
+                raise ToolError(f"{word} must be a number, got {limit!r}.")
+            hit = test(valid, x)
+            whole[f"time_{word}_{x:g}"] = (f"{int(round(hit.sum() * self._step_minutes(valid)))} min "
+                                          f"({_round(100 * hit.mean(), 1)}% of the valid data)")
         for k, v in (("running_only", kept), ("unit_conversion", converted), ("note", line.note)):
             if v:
                 whole[k] = v
@@ -561,6 +575,9 @@ class Toolbox:
         """Convert a line to another unit ('psi', 'degF', 't/d') with a fixed table. Returns a note."""
         if not unit or _unit_key(unit) == _unit_key(line.unit):
             return None
+        if (re.search(r"percent|%|time|state|for |,", str(unit), flags=re.I)
+                or (line.unit and _unit_key(line.unit) in _unit_key(unit))):
+            return None      # not a unit to convert to ('% of time', a list of units): nothing to do
         rule = UNIT_CONVERSIONS.get((_unit_key(line.unit), _unit_key(unit)))
         if rule is None:
             raise ToolError(f"Cannot convert {line.unit or 'this signal'} to {unit}. Known conversions from "
@@ -591,7 +608,7 @@ class Toolbox:
             running = ser.fillna(low) > 0.2 * low      # bad data counts as running
         stopped = ~running
         run_id = (stopped != stopped.shift()).cumsum()
-        events = []
+        events, plant_down = [], None
         for _, block in ser[stopped].groupby(run_id[stopped]):
             t0, t1 = block.index[0], block.index[-1] + pd.Timedelta("1min")
             if (t1 - t0) < pd.Timedelta(minutes=min_minutes):
@@ -607,22 +624,29 @@ class Toolbox:
                 ev["peak_before_stop"] = f"{_round(peak, 1)} {attr.unit}"
                 ev["cause"] = (f"tripped on high {attr.name.lower()} (limit {attr.trip_high} {attr.unit})"
                                if tripped else "stopped without high load first")
-            ev["whole_circuit_down"] = self._others_stopped(a, t0)
+            if plant_down is None:
+                plant_down = self._plant_down(s, e)[0]
+            ev["whole_circuit_down"] = bool(plant_down[(plant_down.index >= t0) & (plant_down.index < t1)].any())
             events.append(ev)
 
         result = {"asset": a.name, "watched_signal": f"{attr.name} ({attr.tag})",
                   "period": f"{_fmt_time(s)} to {_fmt_time(e)}",
                   "what": "trips (stop after exceeding trip limit)" if only_trips else "all stops",
                   "count": len(events)}
+        if events:
+            result["last_event"] = events[-1]
+            if events[-1]["restarted_at"] != "still stopped":
+                since = e - pd.Timestamp(events[-1]["restarted_at"]).tz_localize(s.tz)
+                result["running_since_last_event"] = (f"{_duration(since)} (from {events[-1]['restarted_at']} "
+                                                      f"to the end of the period, {_fmt_time(e)})")
         if len(events) > MAX_ROWS:
             result["note"] = f"showing the last {MAX_ROWS} of {len(events)}"
         result["events"] = events[-MAX_ROWS:]
         return result, []
 
-    def _whole_plant_stops(self, start, end, min_minutes=5):
-        """Times when the whole plant was down: every asset stopped, or only running empty because
-        everything feeding it (by the plant model's material links, recycles left out) was stopped."""
-        s, e = self._times(start, end, getattr(self.src, "data_start", None) or "*-30d")
+    def _plant_down(self, s, e):
+        """1-min mask of whole-plant stops: every asset stopped, or running empty because everything
+        feeding it (by the material links, recycles left out) was stopped. Returns (mask, watched assets)."""
         stopped, watched = {}, []
         for a in self.plant.assets:
             attr = a.primary()
@@ -653,7 +677,13 @@ class Toolbox:
             return memo[aid]
 
         everything = pd.concat([down(aid) for aid in stopped], axis=1)
-        plant_down = everything.all(axis=1)
+        return everything.all(axis=1), watched
+
+    def _whole_plant_stops(self, start, end, min_minutes=5):
+        """Times when the whole plant was down: every asset stopped, or only running empty because
+        everything feeding it (by the plant model's material links, recycles left out) was stopped."""
+        s, e = self._times(start, end, getattr(self.src, "data_start", None) or "*-30d")
+        plant_down, watched = self._plant_down(s, e)
         run_id = (plant_down != plant_down.shift()).cumsum()
         events = []
         for _, block in plant_down[plant_down].groupby(run_id[plant_down]):
@@ -673,20 +703,6 @@ class Toolbox:
             result["note"] = f"showing the last {MAX_ROWS} of {len(events)}"
         result["events"] = events[-MAX_ROWS:]
         return result, []
-
-    def _others_stopped(self, asset, t0):
-        """True if every other asset with a numeric running signal was also stopped at t0."""
-        t = t0 + pd.Timedelta("2min")
-        for other in self.plant.assets:
-            if other is asset:
-                continue
-            attr = other.primary()
-            if attr is None or attr.states or not attr.normal_range:
-                continue
-            val = self.src.interpolated_values(attr.tag, t, t + pd.Timedelta("1min"), "1min").iloc[0]
-            if pd.isna(val) or val > 0.2 * attr.normal_range[0]:
-                return False
-        return True
 
     # -- block 4: current status -------------------------------------------------
     def current_status(self, asset, at=None):
@@ -990,6 +1006,9 @@ TOOL_SCHEMAS = [
             "running_only": {"type": "boolean", "description": "true = only times when the equipment was running "
                                                                   "('while running', 'excluding stops'). Default false."},
             "unit": {"type": "string", "description": UNIT_HELP},
+            "above": {"type": "number", "description": "Optional threshold: how long the signal was above it "
+                                                         "('how many minutes over 125 A')."},
+            "below": {"type": "number", "description": "Optional threshold: how long the signal was below it."},
         }, "required": ["signal", "start"]}}},
     {"type": "function", "function": {
         "name": "correlate",

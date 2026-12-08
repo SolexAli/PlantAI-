@@ -338,6 +338,31 @@ class TestStressFixes(unittest.TestCase):
         last = ev.sort_values("start").iloc[-1]
         self.assertEqual(r["last_stop"]["stopped_at"], pd.Timestamp(last.start).strftime("%Y-%m-%d %H:%M"))
 
+    def test_b26_compactor_stop_during_plant_trip_is_whole_circuit(self):
+        r = self.call("find_stops", asset="compactor 2", start="2026-10-30", end="2026-10-31")
+        ev = [x for x in r["events"] if x["stopped_at"] == "2026-10-31 03:54"]
+        self.assertEqual(len(ev), 1, r["events"])
+        self.assertTrue(ev[0]["whole_circuit_down"])
+
+    def test_b31_minutes_above_a_threshold(self):
+        week = self.data.loc["2026-11-24":"2026-11-30 23:59", "DEMO.CP301.AMPS"]
+        r = self.call("statistics", signal="compactor 1 amps", start="*-7d", above=125)
+        self.assertTrue(r["time_above_125"].startswith(f"{int((week > 125).sum())} min"), r["time_above_125"])
+
+    def test_b32_running_since_last_stop(self):
+        r = self.call("find_stops", asset="compactor 2")
+        self.assertEqual(r["last_event"]["restarted_at"], "2026-10-31 05:09")
+        self.assertTrue(r["running_since_last_event"].startswith("30.8 days"), r["running_since_last_event"])
+
+    def test_b33_trend_totals_do_not_count_the_next_day(self):
+        r = self.call("trend", signals=["product tph"], start="2026-11-30", end="2026-11-30")
+        day = self.data.loc["2026-11-30", "DEMO.WB502.TPH"]
+        self.assertTrue(r["statistics"][0]["total_over_period"].startswith(f"{round(day.mean() * 24, 1)} t"))
+
+    def test_b35_unit_that_is_not_a_unit_is_ignored(self):
+        r = self.call("statistics", signal="gate 2 state", start="2025-01-01", end="2025-12-31", unit="% of time")
+        self.assertIn("percent_time_in_state", r)
+
     def test_b22_interval_rows_are_exact(self):
         r = self.call("statistics", signal="compactor 2 temperature", start="2026-11-30 06:00",
                       end="2026-11-30 12:00", interval="1h")
@@ -419,6 +444,56 @@ class TestAgent(unittest.TestCase):
         out = Agent(llm, tb).ask("average product tph last week")
         self.assertEqual([s["tool"] for s in out["trace"]], ["statistics"])
         self.assertNotIn("<tool_call>", out["answer"])
+
+    def _agent(self, replies):
+        tb = Toolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))
+        llm = FakeLLM(replies)
+        return Agent(llm, tb), llm
+
+    def test_b27_other_measurement_in_place_of_the_asked_one_is_refused(self):
+        agent, llm = self._agent([
+            {"content": "", "tool_calls": [{"name": "statistics", "arguments": {
+                "signal": "Feed Elevator Motor Amps", "start": "*-7d"}}]},
+            {"content": "The elevator has no pressure measurement.", "tool_calls": []}])
+        out = agent.ask("What was the average elevator pressure last week?")
+        self.assertFalse(out["trace"][0]["ok"])
+        self.assertIn("different measurement", out["trace"][0]["error"])
+
+    def test_b28_promise_without_tool_call_is_pushed(self):
+        agent, llm = self._agent([
+            {"content": "I cannot email. Let me retrieve the trips for you.", "tool_calls": []},
+            {"content": "", "tool_calls": [{"name": "find_stops", "arguments": {
+                "asset": "compactor 1", "only_trips": True, "start": "2026-01-01"}}]},
+            {"content": "I cannot email; here are the trips.", "tool_calls": []}])
+        out = agent.ask("Email my manager the list of compactor 1 trips this year")
+        self.assertEqual([s["tool"] for s in out["trace"]], ["find_stops"])
+
+    def test_b29_reversed_clock_times_are_not_swapped(self):
+        agent, llm = self._agent([
+            {"content": "", "tool_calls": [{"name": "statistics", "arguments": {
+                "signal": "compactor 1 amps", "start": "2026-11-30 15:00", "end": "2026-11-30 17:00"}}]},
+            {"content": "Do you mean overnight?", "tool_calls": []}])
+        out = agent.ask("What was the average compactor 1 amps from 17:00 to 15:00 yesterday?")
+        self.assertFalse(out["trace"][0]["ok"])
+
+    def test_b30_unasked_smoothing_running_and_interval_are_dropped(self):
+        agent, llm = self._agent([
+            {"content": "", "tool_calls": [{"name": "statistics", "arguments": {
+                "signal": "compactor 1 amps", "start": "*-7d", "smoothing": "15min", "running_only": True,
+                "interval": "1d"}}]},
+            {"content": "done", "tool_calls": []}])
+        out = agent.ask("What was the maximum compactor 1 amps last week?")
+        self.assertEqual(out["trace"][0]["used_arguments"], {"signal": "compactor 1 amps", "start": "*-7d"})
+        self.assertIn("ignored_arguments", llm.seen[1][-1]["content"])
+
+    def test_b34_weekdays_are_in_the_prompt(self):
+        agent, _ = self._agent([])
+        self.assertIn("Tuesday 2026-11-24", agent.messages[0]["content"])
+
+    def test_b36_dates_with_month_names_are_not_values(self):
+        from agent import unverified_numbers
+        self.assertEqual(unverified_numbers("March 2031 is outside the history (2022-12-01 to 2026-12-01).",
+                                            [], "", allow_question=False), [])
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

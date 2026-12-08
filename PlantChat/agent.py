@@ -19,7 +19,7 @@ _MONTHS = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 # dates, times and years are not measured values: they are removed before the numbers are checked
 _NOT_VALUES = [
     r"\d{4}-\d{2}-\d{2}(?:[ t]\d{1,2}:\d{2}(?::\d{2})?)?", r"\b\d{1,2}:\d{2}(?::\d{2})?\b",
-    rf"\b{_MONTHS}\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?", rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTHS}(?:\s+\d{{4}})?",
+    rf"\b{_MONTHS}\s+\d{{1,2}}(?!\d)(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?", rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTHS}(?:\s+\d{{4}})?",
     r"\b(?:19|20)\d{2}\b", r"\*-\d+\w*", r"\b[A-Z]+\d*\.[A-Z0-9.]+\b",
     r"\b(?:compactor|gate|comp|c|pump|line|unit|deck|belt|train|mill|kiln|tank|area|step|rank)\s*\d+\b",
 ]
@@ -35,7 +35,8 @@ The plant:
 {catalog}
 
 Time:
-- "Now" is {now} ({tz}). History is available from {data_start} to {now}.
+- "Now" is {weekday} {now} ({tz}). History is available from {data_start} to {now}.
+  The days before now were: {last_days}. "Last Tuesday" means the most recent Tuesday in that list.
 - Use PI-style times: '*' is now, '*-7d' is 7 days ago, '*-12h' is 12 hours ago,
   or dates like '2026-11-01 06:00'. "Last week" means start '*-7d', end '*'.
   "Today" or "so far today" means start '*-24h', end '*' (the history ends at midnight).
@@ -74,6 +75,10 @@ How to answer:
 - "How many tonnes" = the total_over_period of the t/h signal. "How long above the trip limit" =
   minutes_above_trip_limit from statistics. "While running", "excluding stops" = running_only=true.
 - If the user wants another unit (psi, degF, kg/s), pass unit='psi' etc. Never convert numbers yourself.
+- "Stopped" or "down" means any stop: only_trips=true only when the user says trip. "How long has it run since
+  its last stop" = running_since_last_event from find_stops.
+- "How long / how many minutes above X" = statistics with above=X (below=X for under).
+- Add smoothing, running_only or interval only when the user asks for them.
 - Any signal argument can be a formula of signals with spaces around + - * /, for example
   'compactor 1 amps - compactor 2 amps' for a difference, or 'product tph / elevator amps' for a ratio.
   Write exactly the maths the user asked for: never add scaling such as * 100 on your own.
@@ -147,6 +152,22 @@ def unverified_numbers(answer, sources, question="", allow_question=True, plain=
     return list(dict.fromkeys(bad))
 
 
+# Arguments a small model likes to add on its own. Each is dropped unless the question asks for it.
+_ASKED = {
+    "smoothing": r"rolling|moving|smooth|filter|\b\d+\s*-?\s*(?:min|minute|hour|h|hr)s?\b\s*(?:average|avg|mean)",
+    "running_only": r"running|\brun\b|\bstop|exclud|online|operating|operation|downtime|\bwhile\b",
+    "interval": r"hourly|daily|weekly|monthly|\bper\s+(?:hour|day|week|month|shift)|\b(?:each|every|by)\s+"
+                r"(?:hour|day|week|month|shift)|breakdown|table|\blist\b|day by day|for each",
+    "only_trips": r"\btrip",
+}
+_PROMISE = re.compile(r"\b(?:let me|i will|i'll|i am going to|i'm going to)\b[^.\n]*\b(?:fetch|retriev|get|check|"
+                      r"calculat|perform|look|pull|run|provide|find|comput)", re.I)
+_CLOCK = re.compile(r"\b(\d{1,2}):(\d{2})\s*(?:to|-|until|till|and)\s*(\d{1,2}):(\d{2})")
+# measurement words too common in ordinary English to show which signal the user meant
+_WEAK_WORDS = {"on", "off", "open", "closed", "status", "rate", "hot", "heat", "draw", "flow", "weight",
+               "position", "bar", "state", "current", "motor", "a", "%", "mm", "roll"}
+
+
 def _leaked_calls(text):
     """Tool calls the model wrote as text (<tool_call>{...}</tool_call>) instead of calling."""
     calls = []
@@ -195,6 +216,8 @@ class Agent:
             data_start=start.strftime("%Y-%m-%d") if start is not None else "unknown",
             today=today.strftime("%Y-%m-%d"),
             yesterday=(today - pd.Timedelta("1D")).strftime("%Y-%m-%d"),
+            weekday=now.strftime("%A"),
+            last_days=", ".join((today - pd.Timedelta(days=i)).strftime("%A %Y-%m-%d") for i in range(7, 0, -1)),
         )
 
     def reset(self):
@@ -222,13 +245,53 @@ class Agent:
                 args[key] = str(val)
         return name, args
 
+    def _measure_words(self, text):
+        """Measurement words ('pressure', 'load', 'tph') in a text that some attribute of the plant uses."""
+        vocab = set()
+        for asset in self.tb.plant.assets:
+            for attr in asset.attributes:
+                vocab |= {k for k in attr.keywords() if len(k) >= 3 and k not in _WEAK_WORDS}
+        low = " " + re.sub(r"[^\w%/ ]", " ", str(text).lower()) + " "
+        return {w for w in vocab if f" {w} " in low}
+
+    def _guard(self, name, args, question):
+        """Checks of one call against the user's own words. Returns notes; raises ToolError to refuse."""
+        notes = []
+        for key, pattern in _ASKED.items():
+            if args.get(key) and not re.search(pattern, question, flags=re.I) and name in (
+                    "statistics", "trend", "find_stops"):
+                args.pop(key)
+                notes.append(f"{key} was left out because the user did not ask for it")
+        clock = _CLOCK.search(question)
+        if clock and ("start" in args or "end" in args):
+            h1, m1, h2, m2 = map(int, clock.groups())
+            if (h1, m1) > (h2, m2) and not re.search(r"overnight|next day|night|previous|before", question, re.I):
+                raise ToolError(f"The user wrote {clock.group(0)!r}: the end time is before the start time. Do not "
+                                "swap or guess. Ask the user whether they mean overnight or the other way round.")
+        if name in ("trend", "statistics"):
+            asked = self._measure_words(question)
+            texts = args.get("signals") if name == "trend" else [args.get("signal")]
+            have = set()
+            for text in texts or []:
+                for part in re.split(r"\s[-+*/]\s", str(text)):
+                    try:
+                        have |= self.tb.plant.resolve(part).attribute.keywords()
+                    except Exception:
+                        pass
+            if asked and have and not asked & have:
+                raise ToolError(f"The user asked about {sorted(asked)}, but {texts} is a different measurement. "
+                                "Call again with the user's own words for the signal (e.g. 'elevator "
+                                f"{sorted(asked)[0]}'). If the tool then says it does not exist, tell the user it is "
+                                "not measured. Never report another measurement in its place.")
+        return notes
+
     def ask(self, question):
         """Answer one user message. Returns {'answer', 'charts', 'trace', 'seconds'}."""
         t0 = time.time()
         self.messages.append({"role": "user", "content": question})
         charts, trace = [], []
         tools = list(TOOL_SCHEMAS)
-        checked = False
+        checked = nudged = False
         for round_no in range(MAX_ROUNDS + 1):
             reply = self.llm.chat(self.messages, tools=tools if round_no < MAX_ROUNDS else None)
             if not reply["tool_calls"] and round_no < MAX_ROUNDS:
@@ -241,6 +304,13 @@ class Agent:
                        and not m["content"].startswith('{"error"')]
                 bad = unverified_numbers(answer, ran, question, allow_question=bool(ran),
                                          plain=[self.messages[0]["content"]])
+                if not ran and not nudged and round_no < MAX_ROUNDS and _PROMISE.search(answer):
+                    nudged = True        # it said it would fetch data but did not call a tool
+                    self.messages.append({"role": "assistant", "content": answer})
+                    self.messages.append({"role": "user", "content": (
+                        "CHECK (automatic, not from the user): you said you would get data but called no tool. "
+                        "Call the tool now, then answer the user's question in full.")})
+                    continue
                 if bad and not checked and round_no < MAX_ROUNDS:
                     checked = True       # one chance to fix it: call a tool, or answer without those numbers
                     self.messages.append({"role": "assistant", "content": answer})
@@ -263,7 +333,11 @@ class Agent:
                 step = {"tool": call.get("name"), "arguments": call.get("arguments")}
                 try:
                     name, args = self._validate(call)
+                    notes = self._guard(name, args, question)
+                    step["used_arguments"] = dict(args)
                     result, pngs = self.tb.call(name, **args)
+                    if notes and isinstance(result, dict):
+                        result["ignored_arguments"] = notes
                     charts.extend(pngs)
                     step["ok"] = True
                 except ToolError as exc:
