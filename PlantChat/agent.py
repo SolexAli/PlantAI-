@@ -13,7 +13,7 @@ import time
 import pandas as pd
 
 import planner
-from tools import TOOL_SCHEMAS, ToolError
+from tools import TOOL_SCHEMAS, ToolError, _day_filter
 
 MAX_ROUNDS = 6
 COMPLEX_ROUNDS = 12        # complex questions may chain more steps
@@ -204,7 +204,7 @@ _RECENT = re.compile(r"\b(?:last|past)\s+(?:\d+\s+)?(?:days?|weeks?|hours?)\b|\b
 # things the app cannot do: (pattern in the question, what to say)
 _CANNOT = [
     (r"\b(?:e-?mail|send|text|message|notify|whatsapp|teams)\b", "send emails or messages"),
-    (r"\b(?:set|change|adjust|increase|decrease|raise|lower|reset)\b[^.?]*\b(?:limit|setpoint|set point|speed|alarm)",
+    (r"\b(?:set|change|adjust|increase|decrease|raise|lower|reset)\b[^.?]*\b(?:limit|setpoint|set point|speed|alarm|range|threshold)",
      "change limits, setpoints or alarms"),
     (r"^\W*(?:please\s+)?(?:start|stop|restart|shut down|turn on|turn off|open|close)\b", "control equipment"),
     (r"\b(?:predict|forecast|will be|next week|next month|tomorrow)\b", "forecast future values"),
@@ -421,8 +421,19 @@ class Agent:
         if re.search(r"week-?ends?|week-?days?", q) and name in ("statistics", "trend") and not args.get("days"):
             raise ToolError("The user asked about weekends or weekdays only. Call statistics with "
                             "days='weekends' (or 'weekdays'); trend cannot filter days.")
+        plural = [d for d in _WEEKDAYS if re.search(rf"\b{d}s\b|\b(?:every|each|all|on)\s+{d}\b", q)]
+        if plural and name in ("statistics", "trend"):
+            want_days = {_WEEKDAYS.index(d) for d in plural}
+            try:
+                got = set(_day_filter(args["days"])) if args.get("days") else set()
+            except ToolError:
+                got = set()
+            if name == "trend" or got != want_days:
+                raise ToolError(f"The user asked about {', '.join(d.title() + 's' for d in plural)} only. Call "
+                                f"statistics with days='{','.join(d[:3] for d in plural)}' over the whole period "
+                                "the user named; trend cannot filter days.")
         days = [d for d in _WEEKDAYS if re.search(rf"\b{d}\b", q)]
-        if days and not re.search(r"\d{4}-\d{2}-\d{2}", q):
+        if days and not plural and not re.search(r"\d{4}-\d{2}-\d{2}", q):
             today = self.tb.src.now().normalize()
             want = {d: today - pd.Timedelta(days=next(i for i in range(1, 8)
                                                        if (today - pd.Timedelta(days=i)).strftime("%A").lower() == d))
@@ -449,21 +460,40 @@ class Agent:
         elif re.search(r"\blast year\b", q):
             a = pd.Timestamp(f"{hi.year - 1}-01-01", tz=s.tz)
             want = (a, a + pd.DateOffset(years=1), f"last year ({hi.year - 1})")
-        m = None if want else re.search(r"\b(" + "|".join(_MONTH_NAMES) + r")\s+((?:19|20)\d\d)\b", q)
-        if m:
-            a = pd.Timestamp(f"{m.group(2)}-{_MONTH_NAMES.index(m.group(1)) + 1:02d}-01", tz=s.tz)
-            want = (a, a + pd.DateOffset(months=1), f"{m.group(1).title()} {m.group(2)}")
-        elif not want:
-            y = re.search(r"\b(?:in|during|for|of|over|throughout)\s+((?:19|20)\d\d)\b", q)
-            if y and not re.search("|".join(_MONTH_NAMES), q):
-                a = pd.Timestamp(f"{y.group(1)}-01-01", tz=s.tz)
-                want = (a, a + pd.DateOffset(years=1), y.group(1))
         if want:
-            a, b, label = want
-            a, b = max(a, lo) if lo is not None else a, min(b, hi)
-            if a < b and (s != a or e != b):
-                raise ToolError(f"The user asked about all of {label}, but this call covers {s:%Y-%m-%d %H:%M} to "
-                                f"{e:%Y-%m-%d %H:%M}. Use start '{a:%Y-%m-%d}' and end '{(b - pd.Timedelta('1min')):%Y-%m-%d}'.")
+            return self._must_match([want], s, e)
+        return self._check_months(args, question, s, e)
+
+    def _check_months(self, args, question, s, e):
+        """A call for a named month or year must cover exactly one of the months/years the user named."""
+        q = question.lower()
+        if re.search(_NARROWER, q):
+            return
+        wants = []
+        for m in re.finditer(r"\b(" + "|".join(_MONTH_NAMES) + r")\s+((?:19|20)\d\d)\b", q):
+            a = pd.Timestamp(f"{m.group(2)}-{_MONTH_NAMES.index(m.group(1)) + 1:02d}-01", tz=s.tz)
+            wants.append((a, a + pd.DateOffset(months=1), f"{m.group(1).title()} {m.group(2)}"))
+        if not wants and not re.search("|".join(_MONTH_NAMES), q):
+            years = re.findall(r"\b(?:in|during|for|of|over|throughout|and|vs|versus|with)\s+((?:19|20)\d\d)\b", q)
+            for y in dict.fromkeys(years):
+                a = pd.Timestamp(f"{y}-01-01", tz=s.tz)
+                wants.append((a, a + pd.DateOffset(years=1), y))
+        if wants:
+            self._must_match(wants, s, e)
+
+    def _must_match(self, wants, s, e):
+        lo, hi = getattr(self.tb.src, "data_start", None), self.tb.src.now()
+        fixed = []
+        for a, b, label in wants:
+            a, b = (max(a, lo) if lo is not None else a), min(b, hi)
+            if a >= b or (s == a and e == b):
+                return
+            fixed.append((a, b, label))
+        a, b, label = fixed[0]
+        others = "; ".join(f"{lb}: start '{x:%Y-%m-%d}', end '{(y - pd.Timedelta('1min')):%Y-%m-%d}'"
+                           for x, y, lb in fixed)
+        raise ToolError(f"The user asked about all of {' and '.join(f[2] for f in fixed)}, but this call covers "
+                        f"{s:%Y-%m-%d %H:%M} to {e:%Y-%m-%d %H:%M}. Use one call per period ({others}).")
 
     # -- running block calls ------------------------------------------------------------------
     def _new_id(self):

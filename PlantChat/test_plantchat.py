@@ -396,6 +396,28 @@ class TestStressFixes(unittest.TestCase):
         r = self.call("find_stops", asset="elevator", start="2025", end="2025")
         self.assertIn("total_stopped_time", r)
 
+    def test_b54_b55_units_that_cannot_be_given_are_refused(self):
+        r = self.call("statistics", signal="compactor 1 amps", start="2026-11-30", end="2026-11-30", unit="mA")
+        a = self.data.loc["2026-11-30", "DEMO.CP301.AMPS"]
+        self.assertAlmostEqual(r["average"], a.mean() * 1000, delta=0.02)
+        with self.assertRaises(ToolError) as ctx:
+            self.call("current_status", asset="compactor 1", unit="kW")
+        self.assertIn("voltage", str(ctx.exception))
+
+    def test_b56_no_total_for_non_rate_units(self):
+        r = self.call("statistics", signal="compactor 1 amps", start="2026-11-30", end="2026-11-30")
+        self.assertTrue(r["total_over_period"].startswith("none"))
+
+    def test_b57_total_stopped_time_in_hours(self):
+        r = self.call("find_stops", asset="elevator", start="2025", end="2025")
+        self.assertRegex(r["total_stopped_time"], r"\d h, \d+ min")
+
+    def test_b59_interval_table_names_highest_and_lowest(self):
+        r = self.call("statistics", signal="product tph", start="2026-11-24", end="2026-11-30", interval="1d")
+        best = max(r["rows"], key=lambda x: x["average"])
+        self.assertEqual(r["highest_average"]["from"], best["from"])
+        self.assertEqual(r["lowest_average"]["average"], min(x["average"] for x in r["rows"]))
+
     def test_b22_interval_rows_are_exact(self):
         r = self.call("statistics", signal="compactor 2 temperature", start="2026-11-30 06:00",
                       end="2026-11-30 12:00", interval="1h")
@@ -600,6 +622,25 @@ class TestAgent(unittest.TestCase):
     def test_b50_weekends_need_the_days_filter(self):
         self._refused("statistics", {"signal": "product tph", "start": "2026-11-01", "end": "2026-11-30"},
                       "What was the average product tph on weekends in November 2026?")
+
+    def test_b60_two_named_months_are_both_allowed(self):
+        q = "Compare the average compactor 1 amps in October 2025 and November 2026"
+        agent, _ = self._agent([])
+        agent._guard("statistics", {"signal": "compactor 1 amps", "start": "2025-10", "end": "2025-10"}, q)
+        agent._guard("statistics", {"signal": "compactor 1 amps", "start": "2026-11", "end": "2026-11"}, q)
+        self._refused("statistics", {"signal": "compactor 1 amps", "start": "2025-10-01", "end": "2026-11-30"}, q)
+
+    def test_b61_plural_weekdays_need_the_days_filter(self):
+        q = "What was the average product tph on Saturdays in 2026?"
+        self._refused("statistics", {"signal": "product tph", "start": "2026", "end": "2026"}, q)
+        self._refused("statistics", {"signal": "product tph", "start": "2026", "end": "2026", "days": "sun"}, q)
+        agent, _ = self._agent([])
+        agent._guard("statistics", {"signal": "product tph", "start": "2026-01-01", "end": "2026-11-30",
+                                    "days": "sat"}, q)
+
+    def test_b62_changing_a_range_is_declined(self):
+        from agent import _cannot_note
+        self.assertIn("can't", _cannot_note("Change the normal range of compactor 1 amps to 80-130", "ok"))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
