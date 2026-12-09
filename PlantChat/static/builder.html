@@ -1,0 +1,703 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plant model</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --surface: #ffffff; --surface-2: #efeeea; --line: #e4e2dc;
+    --text: #1d1d1b; --muted: #75736d; --faint: #a3a19a; --grid: rgba(0,0,0,.07);
+    --accent: #3d7bfd; --accent-soft: rgba(61,123,253,.12); --ok: #22a06b; --warn: #d9a400; --err: #d64545;
+    --radius: 14px; --shadow: 0 1px 2px rgba(0,0,0,.04), 0 6px 24px rgba(0,0,0,.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1a1b1e; --surface: #24252a; --surface-2: #2d2f35; --line: #34363d;
+      --text: #ececec; --muted: #9b9da5; --faint: #6b6e76; --grid: rgba(255,255,255,.06);
+      --accent: #6b9dff; --accent-soft: rgba(107,157,255,.14);
+      --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 28px rgba(0,0,0,.35);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); display: grid; grid-template-rows: auto 1fr; overflow: hidden;
+         font: 13.5px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif; -webkit-font-smoothing: antialiased; }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  input, select, textarea { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line);
+                            border-radius: 9px; padding: 5px 9px; width: 100%; outline: 0; min-width: 0; }
+  input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+  input::placeholder, textarea::placeholder { color: var(--faint); }
+  textarea { resize: vertical; min-height: 60px; }
+  .mono { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px; }
+
+  /* top bar */
+  .top { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+  .logo { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; flex: none;
+          background: linear-gradient(135deg, var(--accent), #8a5cff); color: #fff; }
+  .logo svg { width: 15px; height: 15px; }
+  .title { font-weight: 600; letter-spacing: -.01em; font-size: 15px; }
+  .path { color: var(--muted); font-size: 12px; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .btn { border: 1px solid var(--line); border-radius: 10px; padding: 5px 12px; background: var(--surface); white-space: nowrap; }
+  .btn:hover { border-color: var(--faint); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.primary:disabled { opacity: .4; cursor: default; }
+  .btn.danger { color: var(--err); }
+  .btn.small { padding: 2px 9px; font-size: 12px; border-radius: 8px; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); padding: 4px 10px;
+           border-radius: 999px; border: 1px solid var(--line); }
+  .badge i { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+  .badge.warn i { background: var(--warn); } .badge.err i { background: var(--err); }
+  .saved { font-size: 12px; color: var(--muted); }
+
+  main { display: grid; grid-template-columns: 250px 1fr 350px; min-height: 0; }
+  aside { overflow-y: auto; min-height: 0; padding: 14px; }
+  aside::-webkit-scrollbar, .scroll::-webkit-scrollbar { width: 10px; }
+  aside::-webkit-scrollbar-thumb, .scroll::-webkit-scrollbar-thumb { background: var(--line); border-radius: 10px; border: 3px solid var(--bg); }
+  #left { border-right: 1px solid var(--line); }
+  #right { border-left: 1px solid var(--line); overflow-x: hidden; }
+  #right .hint { word-break: break-all; }
+  h3 { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; margin: 4px 0 8px;
+       display: flex; align-items: center; justify-content: space-between; }
+  h3 button { text-transform: none; letter-spacing: 0; color: var(--accent); font-weight: 500; font-size: 12.5px; }
+  .section { margin-bottom: 20px; }
+  .item { display: flex; align-items: center; gap: 9px; padding: 7px 9px; border-radius: 10px; border: 1px solid transparent; cursor: pointer; }
+  .item:hover { background: var(--surface-2); }
+  .item.sel { border-color: var(--accent); background: var(--accent-soft); }
+  .item .sw { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+  .item .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item small { color: var(--muted); font-size: 11.5px; }
+  .tpl { background: var(--surface); border: 1px solid var(--line); margin-bottom: 6px; cursor: grab; }
+  .tpl:hover { border-color: var(--faint); background: var(--surface); }
+  .tpl .add { color: var(--muted); width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center; }
+  .tpl .add:hover { background: var(--surface-2); color: var(--accent); }
+  .hint { color: var(--faint); font-size: 12px; margin: 6px 2px; }
+  #filter { margin-bottom: 6px; }
+
+  /* canvas */
+  #viewport { position: relative; overflow: hidden; background-color: var(--bg); cursor: default;
+              background-image: radial-gradient(var(--grid) 1.2px, transparent 1.2px); }
+  #viewport.panning { cursor: grabbing; }
+  #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+  #wires { position: absolute; left: 0; top: 0; overflow: visible; width: 1px; height: 1px; }
+  .wire { fill: none; stroke: var(--faint); stroke-width: 1.8; }
+  .wire.recycle { stroke-dasharray: 6 5; }
+  .wire-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; }
+  .wire-g.sel .wire { stroke: var(--accent); stroke-width: 2.4; }
+  .wire-g.bad .wire { stroke: var(--err); }
+  .wire-label { font-size: 11px; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 4px; pointer-events: none; }
+  .temp-wire { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 4; }
+  .tile { position: absolute; width: 190px; background: var(--surface); border: 1px solid var(--line); border-radius: 13px;
+          box-shadow: var(--shadow); user-select: none; }
+  .tile.sel { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow); }
+  .tile.warn { border-color: var(--warn); } .tile.err { border-color: var(--err); }
+  .tile.drop { border-color: var(--accent); border-style: dashed; }
+  .tile .hd { display: flex; align-items: center; gap: 8px; padding: 8px 12px 4px; cursor: move; }
+  .tile .hd .sw { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+  .tile .hd b { font-weight: 600; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile .sub { padding: 0 12px 6px; color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile .attrs { border-top: 1px solid var(--line); padding: 5px 12px 8px; }
+  .tile .at { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); }
+  .tile .at i { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex: none; }
+  .tile .at i.none { background: var(--warn); } .tile .at i.bad { background: var(--err); }
+  .tile .at span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .port { position: absolute; top: 14px; width: 14px; height: 14px; border-radius: 50%; background: var(--surface);
+          border: 2px solid var(--faint); }
+  .port.out { right: -8px; cursor: crosshair; } .port.in { left: -8px; pointer-events: none; }
+  .port.out:hover { border-color: var(--accent); background: var(--accent); }
+  .tools { position: absolute; right: 12px; bottom: 12px; display: flex; gap: 6px; }
+  .tools .btn { box-shadow: var(--shadow); }
+  .help { position: absolute; left: 12px; bottom: 12px; color: var(--faint); font-size: 11.5px; pointer-events: none; }
+  .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); pointer-events: none; text-align: center; }
+
+  /* inspector */
+  .kind { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); font-weight: 600; }
+  .head { font-size: 17px; font-weight: 600; letter-spacing: -.01em; margin: 2px 0 12px; word-break: break-word; }
+  label.f { display: block; margin-bottom: 10px; }
+  label.f > span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
+  label.f > em { display: block; font-size: 11.5px; color: var(--faint); font-style: normal; margin-top: 3px; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+  .card { border: 1px solid var(--line); border-radius: 12px; padding: 10px 10px 2px; margin-bottom: 8px; background: var(--surface); }
+  .card .ct { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .card .ct b { flex: 1; font-weight: 600; }
+  .card .ct small { color: var(--muted); }
+  .x { width: 24px; height: 24px; border-radius: 7px; color: var(--muted); display: grid; place-items: center; flex: none; }
+  .x:hover { background: var(--surface-2); color: var(--err); }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0 16px; }
+  .prob { display: flex; gap: 8px; padding: 6px 8px; border-radius: 9px; cursor: pointer; font-size: 12.5px; }
+  .prob:hover { background: var(--surface-2); }
+  .prob i { width: 7px; height: 7px; border-radius: 50%; margin-top: 6px; flex: none; background: var(--warn); }
+  .prob.error i { background: var(--err); }
+  .linkrow { display: flex; align-items: center; gap: 6px; padding: 4px 0; font-size: 12.5px; color: var(--muted); cursor: pointer; }
+  .linkrow:hover { color: var(--text); }
+  .swatches { display: flex; gap: 6px; flex-wrap: wrap; }
+  .swatches button { width: 22px; height: 22px; border-radius: 7px; border: 2px solid transparent; }
+  .swatches button.on { border-color: var(--text); }
+  .toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--text); color: var(--bg);
+           padding: 8px 16px; border-radius: 10px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 9; }
+  .toast.on { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M10 6.5h4a2.5 2.5 0 0 1 2.5 2.5v5"/></svg></div>
+  <div class="title">Plant model</div>
+  <div class="path" id="path">loading…</div>
+  <button class="badge" id="probs" title="Show problems"><i></i><span>checking…</span></button>
+  <button class="btn" id="checktags" title="Look up every assigned tag in the data source">Check tags</button>
+  <span class="saved" id="saved"></span>
+  <button class="btn primary" id="save" disabled title="Save (Ctrl+S)">Save</button>
+</div>
+<main>
+  <aside id="left">
+    <div class="section">
+      <h3>Equipment templates <button id="newtpl">+ New</button></h3>
+      <div id="tpls"></div>
+      <div class="hint">Drag a template onto the canvas to add an asset.</div>
+    </div>
+    <div class="section">
+      <h3>Assets <span id="acount"></span></h3>
+      <input id="filter" placeholder="Filter by name or nickname">
+      <div id="assets"></div>
+    </div>
+  </aside>
+  <div id="viewport">
+    <div id="world"><svg id="wires"><defs>
+      <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker>
+    </defs><g id="wireg"></g><path id="temp" class="temp-wire" d=""/></svg><div id="tiles"></div></div>
+    <div class="empty" id="empty" style="display:none"><div>Drag a template here to add the first asset.<br><small>Then drag from the dot on a tile's right edge to another tile to link them.</small></div></div>
+    <div class="help">Drag the background to pan · wheel to zoom · drag a tile's right dot to link · Del removes · Ctrl+Z undo</div>
+    <div class="tools"><button class="btn" id="fit">Fit</button><button class="btn" id="tidy" title="Arrange tiles left to right by flow">Tidy</button></div>
+  </div>
+  <aside id="right"><div id="insp"></div></aside>
+</main>
+<datalist id="taglist"></datalist>
+<datalist id="streamlist"></datalist>
+<datalist id="unitlist"><option>A</option><option>bar</option><option>degC</option><option>%</option><option>t/h</option><option>mm</option><option>rpm</option><option>kW</option><option>m3/h</option><option>state</option></datalist>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const COLORS = ["#3d7bfd", "#22a06b", "#d9822b", "#8a5cff", "#d64545", "#1aa3b8", "#c2559c", "#7a8a1f"];
+const TILE_W = 190, PORT_Y = 21;
+const ATTR_FIELDS = ["unit", "role", "normal_range", "trip_high", "states", "nicknames", "tag_suffix", "description"];
+
+let model = null, path = "", roles = [], problems = [], unknownTags = new Set();
+let sel = null;            // {kind: "asset"|"template"|"link"|"plant", id}
+let dirty = false, history = [], last = "";
+let view = {x: 40, y: 40, z: 1};
+
+// --- small helpers -----------------------------------------------------------
+function esc(t) { return String(t ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "html") el.innerHTML = v;
+    else if (v !== undefined && v !== null && v !== false) el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat()) if (c != null) el.append(c instanceof Node ? c : document.createTextNode(c));
+  return el;
+}
+function toast(text) { const t = $("toast"); t.textContent = text; t.classList.add("on"); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove("on"), 2200); }
+const list = v => (Array.isArray(v) ? v : []).join(", ");
+const parseList = s => s.split(",").map(x => x.trim()).filter(Boolean);
+const num = s => (s === "" || s == null || isNaN(+s)) ? null : +s;
+const slug = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "type";
+function statesText(st) { return st ? Object.entries(st).map(([k, v]) => `${k}=${v}`).join(", ") : ""; }
+function parseStates(s) {
+  const out = {}; for (const part of parseList(s)) { const [k, v] = part.split("="); if (k && v) out[k.trim()] = v.trim(); }
+  return Object.keys(out).length ? out : null;
+}
+
+// --- model access ---------------------------------------------------------------
+const tplOf = a => model.templates.find(t => t.id === a.template);
+const assetById = id => model.assets.find(a => a.id === id);
+function tplColor(t) { return t?.color || COLORS[Math.max(0, model.templates.indexOf(t)) % COLORS.length]; }
+function merged(a) {   // same rules as plant.merged_attributes in Python
+  const t = tplOf(a), own = new Map((a.attributes || []).map(x => [x.name, x])), out = [];
+  for (const ta of (t?.attributes || [])) {
+    const m = {...ta}, o = own.get(ta.name) || {};
+    for (const [k, v] of Object.entries(o)) if (v !== null && v !== "" && !(Array.isArray(v) && !v.length)) m[k] = v;
+    own.delete(ta.name); out.push(m);
+  }
+  for (const o of own.values()) out.push({...o, orphan: !!t});
+  return out;
+}
+function ownAttr(a, name, create = true) {
+  a.attributes = a.attributes || [];
+  let x = a.attributes.find(x => x.name === name);
+  if (!x && create) { x = {name}; a.attributes.push(x); }
+  return x;
+}
+function setOverride(a, name, key, value) {
+  const x = ownAttr(a, name);
+  if (value === null || value === "" || (Array.isArray(value) && !value.length)) delete x[key]; else x[key] = value;
+}
+function problemsFor(where) { return problems.filter(p => p.where === where); }
+
+// --- change tracking and undo ------------------------------------------------------
+function touched(structural = true) {        // call after every change to the model
+  dirty = true; $("save").disabled = false; $("saved").textContent = "unsaved";
+  renderCanvas(); renderLeft(); scheduleCheck();
+  if (structural) snapshot();
+}
+function snapshot() { const now = JSON.stringify(model); if (now !== last) { history.push(last); if (history.length > 200) history.shift(); last = now; } }
+function undo() {
+  if (!history.length) return;
+  model = JSON.parse(history.pop()); last = JSON.stringify(model);
+  if (sel && sel.kind === "asset" && !assetById(sel.id)) sel = null;
+  if (sel && sel.kind === "template" && !model.templates.find(t => t.id === sel.id)) sel = null;
+  if (sel && sel.kind === "link" && !model.links[sel.id]) sel = null;
+  dirty = true; $("save").disabled = false; $("saved").textContent = "unsaved";
+  renderAll(); scheduleCheck();
+}
+
+// --- server ------------------------------------------------------------------------
+async function load() {
+  const r = await fetch("/api/model"); const out = await r.json();
+  if (!r.ok) { $("path").textContent = out.error; return; }
+  model = out.model; path = out.path; roles = out.roles; problems = out.problems;
+  for (const k of ["templates", "assets", "links"]) model[k] = model[k] || [];
+  model.plant = model.plant || {};
+  $("path").textContent = path; $("path").title = path;
+  if (model.assets.some(a => !Array.isArray(a.pos))) tidy(true);
+  last = JSON.stringify(model); history = [];
+  renderAll(); setTimeout(fit, 0); renderProblems();
+}
+let checkTimer = null;
+let checkTags = false;     // after "Check tags" is pressed once, every later check looks the tags up too
+function scheduleCheck() { clearTimeout(checkTimer); checkTimer = setTimeout(() => check(false), 500); }
+async function check(pressed) {
+  if (pressed) checkTags = true;
+  const r = await fetch("/api/model/check", {method: "POST", headers: {"Content-Type": "application/json"},
+                                               body: JSON.stringify({model, check_tags: checkTags})});
+  const out = await r.json(); problems = out.problems || [];
+  if (checkTags) {
+    unknownTags = new Set(problems.filter(p => p.text.includes("not found in the data source")).map(p => p.text.match(/tag (\S+) not found/)[1]));
+    const n = unknownTags.size;
+    if (pressed) toast(n ? `${n} tag${n > 1 ? "s" : ""} not found in the data source` : "All assigned tags exist in the data source");
+  }
+  renderProblems(); renderCanvas();
+  if (!sel || sel.kind === "plant") renderInspector();
+}
+async function save() {
+  if (!dirty) return;
+  $("save").disabled = true; $("saved").textContent = "saving…";
+  const r = await fetch("/api/model/save", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({model, check_tags: checkTags})});
+  const out = await r.json();
+  problems = out.problems || problems; renderProblems();
+  if (!r.ok) { $("save").disabled = false; $("saved").textContent = "not saved"; toast(out.error || "Save failed"); sel = null; renderAll(); return; }
+  dirty = false; $("saved").textContent = "saved " + new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+  toast("Saved. The chatbot uses it from the next question.");
+}
+
+// --- left side: templates and assets --------------------------------------------------
+function renderLeft() {
+  const tpls = $("tpls"); tpls.innerHTML = "";
+  for (const t of model.templates) {
+    const used = model.assets.filter(a => a.template === t.id).length;
+    const el = h("div", {class: "item tpl" + (sel?.kind === "template" && sel.id === t.id ? " sel" : ""), draggable: "true",
+                         title: "Drag onto the canvas, or click to edit",
+                         ondragstart: e => { e.dataTransfer.setData("text/plain", "tpl:" + t.id); e.dataTransfer.effectAllowed = "copy"; },
+                         onclick: () => select({kind: "template", id: t.id})},
+      h("i", {class: "sw", style: `background:${tplColor(t)}`}),
+      h("span", {class: "nm"}, t.name || t.id, h("br"), h("small", {}, `${(t.attributes || []).length} attributes · ${used} in use`)),
+      h("button", {class: "add", title: "Add one to the canvas", html: "+", onclick: e => { e.stopPropagation(); addAsset(t.id); }}));
+    tpls.append(el);
+  }
+  const f = $("filter").value.trim().toLowerCase(), box = $("assets"); box.innerHTML = "";
+  $("acount").textContent = model.assets.length;
+  for (const a of model.assets) {
+    const hay = [a.name, a.id, ...(a.nicknames || [])].join(" ").toLowerCase();
+    if (f && !hay.includes(f)) continue;
+    box.append(h("div", {class: "item" + (sel?.kind === "asset" && sel.id === a.id ? " sel" : ""), onclick: () => { select({kind: "asset", id: a.id}); centerOn(a); }},
+      h("i", {class: "sw", style: `background:${tplColor(tplOf(a))}`}), h("span", {class: "nm"}, a.name || a.id), h("small", {}, a.id)));
+  }
+}
+
+// --- canvas ---------------------------------------------------------------------------
+const vp = $("viewport"), world = $("world");
+function applyView() { world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.z})`;
+                       vp.style.backgroundSize = `${22 * view.z}px ${22 * view.z}px`; vp.style.backgroundPosition = `${view.x}px ${view.y}px`; }
+function toWorld(cx, cy) { const r = vp.getBoundingClientRect(); return {x: (cx - r.left - view.x) / view.z, y: (cy - r.top - view.y) / view.z}; }
+
+function renderCanvas() {
+  const box = $("tiles"); box.innerHTML = "";
+  $("empty").style.display = model.assets.length ? "none" : "";
+  for (const a of model.assets) {
+    const t = tplOf(a), probs = problemsFor("asset:" + a.id);
+    const cls = probs.some(p => p.level === "error") ? " err" : probs.some(p => p.level === "warning") ? " warn" : "";
+    const attrs = merged(a);
+    const tile = h("div", {class: "tile" + cls + (sel?.kind === "asset" && sel.id === a.id ? " sel" : ""), "data-id": a.id,
+                           style: `left:${a.pos[0]}px;top:${a.pos[1]}px`},
+      h("div", {class: "port in"}), h("div", {class: "port out", title: "Drag to another tile to link"}),
+      h("div", {class: "hd"}, h("i", {class: "sw", style: `background:${tplColor(t)}`}), h("b", {}, a.name || a.id)),
+      h("div", {class: "sub"}, `${a.id} · ${t ? t.name : "no template"}`),
+      attrs.length ? h("div", {class: "attrs"}, attrs.map(x => h("div", {class: "at", title: x.tag || "no tag"},
+        h("i", {class: !x.tag ? "none" : unknownTags.has(x.tag) ? "bad" : ""}), h("span", {}, x.name), x.unit ? h("small", {}, x.unit) : null))) : null);
+    tile.addEventListener("pointerdown", e => tileDown(e, a));
+    tile.querySelector(".port.out").addEventListener("pointerdown", e => portDown(e, a));
+    box.append(tile);
+  }
+  renderWires();
+}
+
+function tileBox(id) {
+  const a = assetById(id), el = document.querySelector(`.tile[data-id="${CSS.escape(id)}"]`);
+  return a && {x: a.pos[0], y: a.pos[1], w: TILE_W, h: el ? el.offsetHeight : 60};
+}
+function wirePath(s, t) {
+  const sx = s.x + s.w, sy = s.y + PORT_Y, tx = t.x, ty = t.y + PORT_Y;
+  if (tx > sx + 30) {
+    const c = Math.max(40, (tx - sx) / 2);
+    return {d: `M${sx},${sy} C${sx + c},${sy} ${tx - c},${ty} ${tx},${ty}`, lx: (sx + tx) / 2, ly: (sy + ty) / 2 - 6};
+  }
+  const low = Math.max(s.y + s.h, t.y + t.h) + 36, mid = (sx + tx) / 2;   // backwards (recycle): route underneath
+  return {d: `M${sx},${sy} C${sx + 70},${sy} ${sx + 70},${low} ${mid},${low} S${tx - 70},${ty} ${tx},${ty}`, lx: mid, ly: low - 6};
+}
+function renderWires() {
+  const g = $("wireg"); g.innerHTML = "";
+  model.links.forEach((l, i) => {
+    const s = tileBox(l.from), t = tileBox(l.to); if (!s || !t) return;
+    const p = wirePath(s, t), isSel = sel?.kind === "link" && sel.id === i;
+    const label = [l.stream, l.lag_min ? `${l.lag_min} min` : ""].filter(Boolean).join(" · ");
+    const grp = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    grp.setAttribute("class", "wire-g" + (isSel ? " sel" : "") + (problemsFor("link:" + i).length ? " bad" : ""));
+    grp.innerHTML = `<path class="wire${l.recycle ? " recycle" : ""}" d="${p.d}" marker-end="url(#arrow)"/><path class="wire-hit" d="${p.d}"/>` +
+                    (label ? `<text class="wire-label" x="${p.lx}" y="${p.ly}" text-anchor="middle">${esc(label)}</text>` : "");
+    grp.querySelector(".wire-hit").addEventListener("pointerdown", e => { e.stopPropagation(); select({kind: "link", id: i}); });
+    g.append(grp);
+  });
+}
+
+// dragging tiles
+function tileDown(e, a) {
+  if (e.button !== 0 || e.target.classList.contains("port")) return;
+  e.stopPropagation();
+  const start = toWorld(e.clientX, e.clientY), p0 = [...a.pos]; let moved = false;
+  if (!(sel?.kind === "asset" && sel.id === a.id)) select({kind: "asset", id: a.id});
+  const el = document.querySelector(`.tile[data-id="${CSS.escape(a.id)}"]`);
+  const move = ev => {
+    const p = toWorld(ev.clientX, ev.clientY);
+    const nx = Math.round((p0[0] + p.x - start.x) / 10) * 10, ny = Math.round((p0[1] + p.y - start.y) / 10) * 10;
+    if (nx !== a.pos[0] || ny !== a.pos[1]) { moved = true; a.pos = [nx, ny]; el.style.left = nx + "px"; el.style.top = ny + "px"; renderWires(); }
+  };
+  const up = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up);
+                     if (moved) { dirty = true; $("save").disabled = false; $("saved").textContent = "unsaved"; snapshot(); } };
+  addEventListener("pointermove", move); addEventListener("pointerup", up);
+}
+// linking: drag from the right port to another tile
+function portDown(e, a) {
+  e.stopPropagation(); e.preventDefault();
+  const s = tileBox(a.id), sx = s.x + s.w, sy = s.y + PORT_Y; let over = null;
+  const move = ev => {
+    const p = toWorld(ev.clientX, ev.clientY);
+    $("temp").setAttribute("d", `M${sx},${sy} C${sx + 60},${sy} ${p.x - 60},${p.y} ${p.x},${p.y}`);
+    const el = document.elementFromPoint(ev.clientX, ev.clientY)?.closest(".tile");
+    if (over && over !== el) over.classList.remove("drop");
+    over = el && el.dataset.id !== a.id ? el : null; if (over) over.classList.add("drop");
+  };
+  const up = () => {
+    removeEventListener("pointermove", move); removeEventListener("pointerup", up); $("temp").setAttribute("d", "");
+    if (!over) return;
+    over.classList.remove("drop");
+    const to = over.dataset.id;
+    if (model.links.some(l => l.from === a.id && l.to === to)) { toast("Those two are already linked"); return; }
+    const back = model.links.some(l => l.from === to && l.to === a.id);
+    model.links.push({from: a.id, to, stream: "", lag_min: 0, ...(back ? {recycle: true} : {})});
+    sel = {kind: "link", id: model.links.length - 1}; touched(); renderInspector();
+  };
+  addEventListener("pointermove", move); addEventListener("pointerup", up);
+}
+// panning and zooming
+vp.addEventListener("pointerdown", e => {
+  if (e.button !== 0 && e.button !== 1) return;
+  const x0 = e.clientX, y0 = e.clientY, v0 = {...view}; let moved = false; vp.classList.add("panning");
+  const move = ev => { if (Math.abs(ev.clientX - x0) + Math.abs(ev.clientY - y0) > 3) moved = true;
+                       view.x = v0.x + ev.clientX - x0; view.y = v0.y + ev.clientY - y0; applyView(); };
+  const up = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); vp.classList.remove("panning");
+                     if (!moved && sel) select(null); };
+  addEventListener("pointermove", move); addEventListener("pointerup", up);
+});
+vp.addEventListener("wheel", e => {
+  e.preventDefault();
+  const r = vp.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  const z = Math.min(2, Math.max(0.3, view.z * (e.deltaY < 0 ? 1.1 : 1 / 1.1)));
+  view.x = mx - (mx - view.x) * z / view.z; view.y = my - (my - view.y) * z / view.z; view.z = z; applyView();
+}, {passive: false});
+vp.addEventListener("dragover", e => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; });
+vp.addEventListener("drop", e => {
+  e.preventDefault(); const d = e.dataTransfer.getData("text/plain");
+  if (d.startsWith("tpl:")) { const p = toWorld(e.clientX, e.clientY); addAsset(d.slice(4), [p.x - TILE_W / 2, p.y - 20]); }
+});
+function fit() {
+  if (!model.assets.length) { view = {x: 40, y: 40, z: 1}; applyView(); return; }
+  const xs = model.assets.map(a => a.pos[0]), ys = model.assets.map(a => a.pos[1]);
+  const x0 = Math.min(...xs), y0 = Math.min(...ys), x1 = Math.max(...xs) + TILE_W, y1 = Math.max(...ys) + 160;
+  const r = vp.getBoundingClientRect(), z = Math.min(1.2, Math.max(0.3, Math.min((r.width - 80) / (x1 - x0), (r.height - 80) / (y1 - y0))));
+  view = {z, x: (r.width - (x1 - x0) * z) / 2 - x0 * z, y: (r.height - (y1 - y0) * z) / 2 - y0 * z}; applyView();
+}
+function centerOn(a) { const r = vp.getBoundingClientRect(); view.x = r.width / 2 - (a.pos[0] + TILE_W / 2) * view.z; view.y = r.height / 2 - (a.pos[1] + 50) * view.z; applyView(); }
+// left-to-right layout by flow (recycle links ignored)
+function tidy(silent) {
+  const ids = model.assets.map(a => a.id), level = Object.fromEntries(ids.map(i => [i, 0]));
+  const fwd = model.links.filter(l => !l.recycle && level[l.from] !== undefined && level[l.to] !== undefined);
+  for (let k = 0; k < ids.length; k++) for (const l of fwd) if (level[l.to] < level[l.from] + 1) level[l.to] = Math.min(level[l.from] + 1, ids.length);
+  const cols = {};
+  for (const a of model.assets) (cols[level[a.id]] = cols[level[a.id]] || []).push(a);
+  const tallest = Math.max(...Object.values(cols).map(c => c.length));
+  for (const [lv, col] of Object.entries(cols)) col.forEach((a, i) => { a.pos = [40 + lv * 250, 40 + (i + (tallest - col.length) / 2) * 200]; });
+  if (!silent) { touched(); fit(); }
+}
+
+// --- adding and removing ---------------------------------------------------------------
+function addAsset(tplId, pos) {
+  const t = model.templates.find(t => t.id === tplId); if (!t) return;
+  const n = model.assets.filter(a => a.template === tplId).length + 1;
+  const prefix = (t.name || t.id).split(/\s+/).map(w => w[0]).join("").toUpperCase().slice(0, 3) || "A";
+  let i = n, id; do { id = `${prefix}${String(i++).padStart(2, "0")}`; } while (assetById(id));
+  if (!pos) { const r = vp.getBoundingClientRect(), c = toWorld(r.left + r.width / 2, r.top + r.height / 2); pos = [c.x - TILE_W / 2 + (n % 5) * 20, c.y - 40 + (n % 5) * 20]; }
+  const a = {id, name: `${t.name || t.id} ${n}`, template: tplId, nicknames: [], pos: pos.map(v => Math.round(v / 10) * 10), attributes: []};
+  model.assets.push(a); sel = {kind: "asset", id}; touched(); renderInspector();
+}
+function deleteSelected() {
+  if (!sel) return;
+  if (sel.kind === "asset") {
+    const a = assetById(sel.id); if (!a || !confirm(`Delete ${a.name} and its links?`)) return;
+    model.assets = model.assets.filter(x => x !== a); model.links = model.links.filter(l => l.from !== a.id && l.to !== a.id);
+  } else if (sel.kind === "link") { model.links.splice(sel.id, 1); }
+  else if (sel.kind === "template") {
+    const t = model.templates.find(t => t.id === sel.id), used = model.assets.filter(a => a.template === sel.id).length;
+    if (used) { toast(`${used} asset${used > 1 ? "s use" : " uses"} this template. Delete or change them first.`); return; }
+    if (!confirm(`Delete template ${t.name}?`)) return;
+    model.templates = model.templates.filter(x => x !== t);
+  } else return;
+  sel = null; touched(); renderInspector();
+}
+
+// --- inspector ----------------------------------------------------------------------------
+function select(s) { sel = s; renderAll(); }
+function renderAll() { renderLeft(); renderCanvas(); renderInspector(); renderProblems(); applyView(); }
+
+function field(label, value, onInput, opts = {}) {
+  const inp = opts.textarea ? h("textarea", {rows: opts.rows || 3}) : opts.options ? h("select", {}) : h("input", {type: opts.type || "text"});
+  if (opts.options) for (const o of opts.options) inp.append(h("option", {value: o}, o || "—"));
+  inp.value = value ?? ""; if (opts.placeholder) inp.placeholder = opts.placeholder;
+  if (opts.list) inp.setAttribute("list", opts.list); if (opts.mono) inp.classList.add("mono");
+  inp.addEventListener(opts.options ? "change" : "input", () => { onInput(inp.value, inp); touched(false); });
+  inp.addEventListener("change", snapshot);
+  if (opts.onfocus) inp.addEventListener("focus", () => opts.onfocus(inp));
+  return h("label", {class: "f"}, label ? h("span", {}, label) : null, inp, opts.hint ? h("em", {}, opts.hint) : null);
+}
+
+function renderInspector() {
+  const box = $("insp"); box.innerHTML = "";
+  if (!model) return;
+  if (sel?.kind === "asset" && assetById(sel.id)) return assetPanel(box, assetById(sel.id));
+  if (sel?.kind === "template" && model.templates.find(t => t.id === sel.id)) return templatePanel(box, model.templates.find(t => t.id === sel.id));
+  if (sel?.kind === "link" && model.links[sel.id]) return linkPanel(box, model.links[sel.id], sel.id);
+  plantPanel(box);
+}
+
+function plantPanel(box) {
+  const p = model.plant;
+  box.append(h("div", {class: "kind"}, "Plant"), h("div", {class: "head"}, p.name || "Plant"),
+    field("Plant name", p.name, v => { p.name = v; box.querySelector(".head").textContent = v || "Plant"; }),
+    h("div", {class: "row"}, field("Time zone", p.timezone, v => p.timezone = v, {placeholder: "UTC"}),
+                             field("Tag prefix", p.tag_prefix, v => p.tag_prefix = v, {placeholder: "DEMO.", mono: true})),
+    field("Known relationships", model.notes, v => model.notes = v, {textarea: true, rows: 7,
+      placeholder: "One per line, in plain words. E.g. Screen unders recycle to the elevator, so a blinded screen raises elevator amps a few minutes later.",
+      hint: "Given to the chatbot as background with every question. Keep it to facts that help explain the data."}));
+  const probBox = h("div", {}); box.append(h("h3", {style: "margin-top:14px"}, `Problems (${problems.length})`), probBox);
+  if (!problems.length) probBox.append(h("div", {class: "hint"}, "None. Every asset has its tags and every link is valid."));
+  for (const pr of problems) probBox.append(h("div", {class: "prob " + pr.level, onclick: () => gotoProblem(pr)}, h("i"), h("span", {}, pr.text)));
+  box.append(h("div", {class: "hint", style: "margin-top:16px"}, `File: ${path}`));
+}
+function gotoProblem(pr) {
+  const [kind, id] = pr.where.split(":");
+  if (kind === "asset" && assetById(id)) { select({kind, id}); centerOn(assetById(id)); }
+  else if (kind === "template") select({kind, id});
+  else if (kind === "link") select({kind, id: +id});
+}
+
+function templatePanel(box, t) {
+  const used = model.assets.filter(a => a.template === t.id);
+  box.append(h("div", {class: "kind"}, "Equipment template"), h("div", {class: "head"}, t.name || t.id),
+    field("Name", t.name, v => { t.name = v; box.querySelector(".head").textContent = v; if (!used.length && t._new) renameTemplate(t, slug(v)); }),
+    field("Template id", t.id, v => { renameTemplate(t, v.trim()); }, {mono: true, hint: used.length ? `Used by ${used.length} asset${used.length > 1 ? "s" : ""}; they follow a change.` : "Short id saved in the file."}),
+    field("Nicknames for this kind of equipment", list(t.nicknames), v => t.nicknames = parseList(v),
+          {placeholder: "compactor, roll press", hint: "Comma separated. Used when only one asset of this kind exists."}),
+    field("Description", t.description, v => t.description = v, {textarea: true, rows: 2}));
+  const sw = h("div", {class: "swatches"});
+  for (const c of COLORS) sw.append(h("button", {class: tplColor(t) === c ? "on" : "", style: `background:${c}`, onclick: () => { t.color = c; touched(); renderInspector(); }}));
+  box.append(h("label", {class: "f"}, h("span", {}, "Colour"), sw));
+  box.append(h("h3", {style: "margin-top:16px"}, "Attributes", h("button", {onclick: () => {
+    t.attributes = t.attributes || []; let n = t.attributes.length + 1, name; do { name = `Attribute ${n++}`; } while (t.attributes.some(a => a.name === name));
+    t.attributes.push({name, unit: "", role: "process"}); touched(); renderInspector(); }}, "+ Add")));
+  for (const at of (t.attributes || [])) {
+    const card = h("div", {class: "card"});
+    card.append(h("div", {class: "ct"}, h("b", {}, at.name), h("button", {class: "x", title: "Remove attribute", html: "✕", onclick: () => {
+      if (!confirm(`Remove ${at.name} from ${t.name}? Tags assigned to it on ${used.length} asset(s) are kept but flagged.`)) return;
+      t.attributes = t.attributes.filter(x => x !== at); touched(); renderInspector(); }})));
+    card.append(
+      h("div", {class: "row"},
+        field("Name", at.name, v => { renameAttr(t, at, v); card.querySelector(".ct b").textContent = v; }),
+        field("Unit", at.unit, v => at.unit = v, {list: "unitlist"})),
+      h("div", {class: "row"},
+        field("Role", at.role || "", v => at.role = v || undefined, {options: ["", ...roles]}),
+        field("Tag suffix", at.tag_suffix, v => at.tag_suffix = v, {mono: true, placeholder: "AMPS"})),
+      h("div", {class: "row3"},
+        field("Normal low", at.normal_range?.[0], v => setRange(at, 0, v), {type: "number"}),
+        field("Normal high", at.normal_range?.[1], v => setRange(at, 1, v), {type: "number"}),
+        field("Trip high", at.trip_high, v => at.trip_high = num(v) ?? undefined, {type: "number"})),
+      field("Nicknames", list(at.nicknames), v => at.nicknames = parseList(v), {placeholder: "amps, current, draw"}),
+      at.role === "state" || at.states || at.unit === "state" ? field("States", statesText(at.states), v => at.states = parseStates(v), {placeholder: "0=OFF, 1=ON"}) : null,
+      field("Description", at.description, v => at.description = v, {placeholder: "What it measures, in plain words"}));
+    box.append(card);
+  }
+  box.append(h("div", {class: "hint"}, "Role “running” marks the signal that says whether the equipment runs (used to find stops and trips)."));
+  box.append(h("div", {class: "actions", style: "margin-top:14px"},
+    h("button", {class: "btn", onclick: () => addAsset(t.id)}, "Add one to the canvas"),
+    h("button", {class: "btn", onclick: () => duplicateTemplate(t)}, "Duplicate"),
+    h("button", {class: "btn danger", onclick: deleteSelected}, "Delete template")));
+}
+function setRange(o, i, v) { const r = [...(o.normal_range || [null, null])]; r[i] = num(v); o.normal_range = r.every(x => x === null) ? undefined : r; }
+function renameTemplate(t, id) {
+  if (!id || id === t.id || model.templates.some(x => x !== t && x.id === id)) return;
+  for (const a of model.assets) if (a.template === t.id) a.template = id;
+  if (sel?.kind === "template" && sel.id === t.id) sel.id = id;
+  t.id = id;
+}
+function renameAttr(t, at, name) {
+  for (const a of model.assets) if (a.template === t.id) { const x = ownAttr(a, at.name, false); if (x) x.name = name; }
+  at.name = name;
+}
+function duplicateTemplate(t) {
+  const c = JSON.parse(JSON.stringify(t)); let i = 2; while (model.templates.some(x => x.id === `${t.id}_${i}`)) i++;
+  c.id = `${t.id}_${i}`; c.name = `${t.name} copy`; delete c.color; model.templates.push(c);
+  sel = {kind: "template", id: c.id}; touched(); renderInspector();
+}
+function newTemplate() {
+  let i = 1; while (model.templates.some(t => t.id === `new_type_${i}`)) i++;
+  const t = {id: `new_type_${i}`, name: `New type ${i}`, nicknames: [], attributes: [{name: "Motor Amps", unit: "A", role: "running", tag_suffix: "AMPS"}], _new: true};
+  model.templates.push(t); sel = {kind: "template", id: t.id}; touched(); renderInspector();
+}
+
+function assetPanel(box, a) {
+  const t = tplOf(a);
+  box.append(h("div", {class: "kind", style: `color:${tplColor(t)}`}, t ? t.name : "Asset"), h("div", {class: "head"}, a.name || a.id),
+    field("Main name", a.name, v => { a.name = v; box.querySelector(".head").textContent = v; }),
+    h("div", {class: "row"},
+      field("Id", a.id, (v, inp) => renameAsset(a, v.trim(), inp), {mono: true}),
+      field("Template", a.template || "", v => { a.template = v; touched(); renderInspector(); }, {options: model.templates.map(t => t.id)})),
+    field("Nicknames", list(a.nicknames), v => a.nicknames = parseList(v),
+          {placeholder: "comp 1, C1, the east roller", hint: "Comma separated. Every name an engineer might use for this asset."}),
+    field("Functional location", a.location, v => a.location = v, {mono: true, placeholder: "PLANT-AREA-UNIT-EQUIP"}),
+    field("Notes", a.notes, v => a.notes = v, {textarea: true, rows: 2, placeholder: "Anything the chatbot should know about this asset"}));
+
+  const attrs = merged(a);
+  box.append(h("h3", {style: "margin-top:16px"}, "Tags", h("button", {title: "Fill empty tags as <prefix><id>.<suffix>", onclick: () => fillTags(a)}, "Fill empty")));
+  if (!attrs.length) box.append(h("div", {class: "hint"}, "The template has no attributes yet."));
+  for (const x of attrs) {
+    const own = ownAttr(a, x.name, false) || {};
+    const ta = (t?.attributes || []).find(y => y.name === x.name) || {};
+    const card = h("div", {class: "card"});
+    card.append(h("div", {class: "ct"}, h("b", {}, x.name), h("small", {}, [x.unit, x.role].filter(Boolean).join(" · ")),
+      x.orphan ? h("button", {class: "x", title: "Not in the template any more: remove", html: "✕", onclick: () => {
+        a.attributes = a.attributes.filter(y => y.name !== x.name); touched(); renderInspector(); }}) : null));
+    card.append(field("", own.tag || "", v => { setOverride(a, x.name, "tag", v.trim()); }, {mono: true, list: "taglist", placeholder: "PI tag, e.g. " + suggestTag(a, x),
+      onfocus: inp => tagSearch(inp)}));
+    card.append(h("div", {class: "row3"},
+      field("Low", own.normal_range?.[0], v => { const r = [...(own.normal_range || [null, null])]; r[0] = num(v); setOverride(a, x.name, "normal_range", r.every(z => z === null) ? null : r); },
+            {type: "number", placeholder: ta.normal_range?.[0] ?? ""}),
+      field("High", own.normal_range?.[1], v => { const r = [...(own.normal_range || [null, null])]; r[1] = num(v); setOverride(a, x.name, "normal_range", r.every(z => z === null) ? null : r); },
+            {type: "number", placeholder: ta.normal_range?.[1] ?? ""}),
+      field("Trip", own.trip_high, v => setOverride(a, x.name, "trip_high", num(v)), {type: "number", placeholder: ta.trip_high ?? ""})));
+    box.append(card);
+  }
+  box.append(h("div", {class: "hint"}, "Empty range fields use the template's values (shown greyed)."));
+
+  const ins = model.links.map((l, i) => [l, i]).filter(([l]) => l.to === a.id), outs = model.links.map((l, i) => [l, i]).filter(([l]) => l.from === a.id);
+  box.append(h("h3", {style: "margin-top:16px"}, "Links"));
+  if (!ins.length && !outs.length) box.append(h("div", {class: "hint"}, "Drag from the dot on the tile's right edge to another tile."));
+  for (const [l, i] of ins) box.append(h("div", {class: "linkrow", onclick: () => select({kind: "link", id: i})}, `← from ${assetById(l.from)?.name || l.from}`, l.stream ? ` (${l.stream})` : ""));
+  for (const [l, i] of outs) box.append(h("div", {class: "linkrow", onclick: () => select({kind: "link", id: i})}, `→ to ${assetById(l.to)?.name || l.to}`, l.stream ? ` (${l.stream})` : ""));
+  for (const pr of problemsFor("asset:" + a.id)) box.append(h("div", {class: "prob " + pr.level}, h("i"), h("span", {}, pr.text)));
+  box.append(h("div", {class: "actions", style: "margin-top:14px"},
+    h("button", {class: "btn", onclick: () => select({kind: "template", id: a.template})}, "Edit template"),
+    h("button", {class: "btn danger", onclick: deleteSelected}, "Delete asset")));
+}
+function suggestTag(a, x) { return `${model.plant.tag_prefix || ""}${a.id}.${x.tag_suffix || x.name.toUpperCase().replace(/\W+/g, "")}`; }
+function fillTags(a) {
+  let n = 0;
+  for (const x of merged(a)) if (!x.tag) { setOverride(a, x.name, "tag", suggestTag(a, x)); n++; }
+  touched(); renderInspector(); toast(n ? `Filled ${n} tag${n > 1 ? "s" : ""}. Use “Check tags” to see if they exist.` : "Every attribute already has a tag");
+}
+function renameAsset(a, id, inp) {
+  if (!id || id === a.id) return;
+  if (assetById(id)) { inp.style.borderColor = "var(--err)"; return; }
+  inp.style.borderColor = "";
+  for (const l of model.links) { if (l.from === a.id) l.from = id; if (l.to === a.id) l.to = id; }
+  if (sel?.kind === "asset" && sel.id === a.id) sel.id = id;
+  a.id = id;
+}
+// tag autocomplete from the data source
+let tagTimer = null;
+function tagSearch(inp) {
+  const run = () => { clearTimeout(tagTimer); tagTimer = setTimeout(async () => {
+    const q = inp.value.trim(); if (q.length < 2) return;
+    try { const out = await (await fetch("/api/tags?q=" + encodeURIComponent(q))).json();
+          $("taglist").innerHTML = (out.tags || []).map(t => `<option value="${esc(t)}">`).join(""); } catch {}
+  }, 250); };
+  if (!inp._tagged) { inp.addEventListener("input", run); inp._tagged = true; }
+  run();
+}
+
+function linkPanel(box, l, i) {
+  const names = model.assets.map(a => a.id);
+  $("streamlist").innerHTML = [...new Set(model.links.map(x => x.stream).filter(Boolean))].map(s => `<option value="${esc(s)}">`).join("");
+  box.append(h("div", {class: "kind"}, "Link"), h("div", {class: "head"}, `${assetById(l.from)?.name || l.from} → ${assetById(l.to)?.name || l.to}`),
+    h("div", {class: "row"}, field("From", l.from, v => { l.from = v; touched(); renderInspector(); }, {options: names}),
+                             field("To", l.to, v => { l.to = v; touched(); renderInspector(); }, {options: names})),
+    h("div", {class: "row"}, field("Stream", l.stream, v => l.stream = v, {list: "streamlist", placeholder: "feed, overs, product…"}),
+                             field("Lag (minutes)", l.lag_min, v => l.lag_min = num(v) ?? 0, {type: "number", hint: "Time for material to get there."})),
+    h("label", {class: "f", style: "display:flex;gap:8px;align-items:center"},
+      h("input", {type: "checkbox", style: "width:auto", ...(l.recycle ? {checked: true} : {}), onchange: e => { if (e.target.checked) l.recycle = true; else delete l.recycle; touched(); }}),
+      h("span", {style: "margin:0;color:var(--text)"}, "Recycle (material goes back upstream)")),
+    field("Note", l.note, v => l.note = v, {placeholder: "Optional, e.g. only when gate 1 is ON"}));
+  for (const pr of problemsFor("link:" + i)) box.append(h("div", {class: "prob " + pr.level}, h("i"), h("span", {}, pr.text)));
+  box.append(h("div", {class: "actions"},
+    h("button", {class: "btn", onclick: () => { [l.from, l.to] = [l.to, l.from]; touched(); renderInspector(); }}, "Reverse"),
+    h("button", {class: "btn danger", onclick: deleteSelected}, "Delete link")));
+}
+
+function renderProblems() {
+  const b = $("probs"), errs = problems.filter(p => p.level === "error").length, warns = problems.length - errs;
+  b.className = "badge" + (errs ? " err" : warns ? " warn" : "");
+  b.querySelector("span").textContent = errs ? `${errs} error${errs > 1 ? "s" : ""}` + (warns ? `, ${warns} warning${warns > 1 ? "s" : ""}` : "")
+                                      : warns ? `${warns} warning${warns > 1 ? "s" : ""}` : "no problems";
+}
+
+// --- wiring up -----------------------------------------------------------------------------
+$("save").onclick = save;
+$("newtpl").onclick = newTemplate;
+$("fit").onclick = fit;
+$("tidy").onclick = () => tidy(false);
+$("probs").onclick = () => select(null);
+$("checktags").onclick = () => check(true);
+$("filter").oninput = renderLeft;
+addEventListener("keydown", e => {
+  const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !typing) { e.preventDefault(); undo(); }
+  else if ((e.key === "Delete" || e.key === "Backspace") && !typing && sel && sel.kind !== "template") { e.preventDefault(); deleteSelected(); }
+  else if (e.key === "Escape" && !typing) select(null);
+});
+addEventListener("beforeunload", e => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
+addEventListener("resize", applyView);
+load();
+</script>
+</body>
+</html>

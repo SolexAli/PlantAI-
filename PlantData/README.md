@@ -41,7 +41,7 @@ daily = src.summaries("DEMO.WB502.TPH", "2025-01-01", "2025-02-01", "1d", ["AVER
 | `datasource/base.py` | The one interface the app uses (`recorded_values`, `interpolated_values`, `summary`, `summaries`, `search`, `get_data`) |
 | `datasource/mock_source.py` | Reads the Parquet files and answers like PIconnect |
 | `datasource/pi_source.py` | The same interface on top of PIconnect. **Not tested yet**, check it at work first |
-| `demo/plant.yaml` | The demo semantic layer: assets, attributes, tags, nicknames, units, ranges, links with lags. All names are invented |
+| `demo/plant.yaml` | The demo semantic layer (edit it with the builder in PlantChat): equipment templates, assets, tags, nicknames, units, ranges, links with lags, known relationships. All names are invented |
 | `demo/scenarios.yaml` | Normal operating values and how often each hiccup happens. Edit and re-run |
 | `demo/simulate.py` | The simulator |
 | `demo/plot_scenarios.py` | Plots one example of each main scenario (or `python demo/plot_scenarios.py E042`) |

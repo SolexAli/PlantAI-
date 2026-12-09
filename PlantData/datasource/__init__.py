@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def get_source(config_path=None):
     config_path = Path(config_path) if config_path else ROOT / "config.yaml"
-    cfg = yaml.safe_load(open(config_path))
+    cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     kind = cfg["source"].lower()
     tz = cfg.get("timezone", "UTC")
     if kind == "mock":

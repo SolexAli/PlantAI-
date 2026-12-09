@@ -1,0 +1,26 @@
+# PlantChat settings. Paths are relative to this file.
+
+# The data source config (mock at home, PI at work) and the plant's semantic layer
+# (the plant model file the builder edits). At work, don't change this file: put the
+# real paths in config.local.yaml next to it (kept out of git), for example
+#     plant_file: ../PlantData/local/plant.yaml
+datasource_config: ../PlantData/config.yaml
+plant_file: ../PlantData/demo/plant.yaml
+
+llm:
+  provider: ollama
+  model: qwen3:8b            # any Ollama model with tool calling, e.g. llama3.1:8b, qwen3:14b
+  url: http://localhost:11434
+  temperature: 0.2
+  think: false               # true = Qwen3 reasons before answering (slower, sometimes better)
+  num_ctx: 8192
+
+web:
+  host: 127.0.0.1            # only this PC can open the chat
+  port: 8765
+
+window:
+  width: 560
+  height: 820
+  on_top: false              # true = keep the chat above other windows
+  dark: true                 # colour behind the page while it loads
