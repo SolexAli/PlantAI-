@@ -216,6 +216,10 @@ class Toolbox:
         try:
             s, e = self.src._times(start, end)
         except Exception:
+            if any(re.search(r"(?<!\d)[a-z]{3,}", str(x or ""), re.I) for x in (start, end)):
+                raise ToolError(f"start={start!r} end={end!r}: times must be dates or PI times. For 'since the last "
+                                "trip or stop', call find_stops first (its last_event gives stopped_at and "
+                                "restarted_at), then call again with that time.")
             raise ToolError(f"Could not read the time range start={start!r} end={end!r}: not a real date or time? "
                             "Use PI-style times like '*-7d', '*' or dates like '2026-11-01 06:00'. If the user gave "
                             "a date that does not exist, ask them which date they mean.")
@@ -613,11 +617,21 @@ class Toolbox:
                    "lowest_average": {"from": min(valid_rows, key=lambda r: r["average"])["from"],
                                        "average": min(valid_rows, key=lambda r: r["average"])["average"]}}
                   if valid_rows else {})
+        for word, limit, test in (("above", above, lambda v, x: v > x), ("below", below, lambda v, x: v < x)):
+            if limit not in (None, ""):
+                x = float(limit)
+                hits = [r["from"] for r in valid_rows if test(r["average"], x)]
+                ranked[f"intervals_with_average_{word}_{x:g}"] = {"count": len(hits), "which": hits[:31]}
+                ranked[f"intervals_with_average_{'below' if word == 'above' else 'above'}_or_equal_{x:g}"] = (
+                    len(valid_rows) - len(hits))
         overall = {k: whole[k] for k in ("average", "minimum", "maximum", "time_of_max", "time_of_min", "median",
                                           "total_over_period", "percent_time_in_state") if k in whole}
         out = {"signal": line.label, "unit": line.unit, "period": whole["period"],
                "whole_period": overall, "interval": interval, **ranked, "rows": rows,
-               "how_to_answer": "the user asked per interval: list every row (from, and the figure asked for)"}
+               "how_to_answer": ("the user asked per interval: list every row (from, and the figure asked for). For "
+                                 "'which day/week/month had the highest or lowest average' use highest_average or "
+                                 "lowest_average: whole_period maximum is a single minute, not an interval. For "
+                                 "'how many days were above/below X' use intervals_with_average_above/below_X")}
         for k in ("running_only", "days", "unit_conversion", "note"):
             if k in whole:
                 out[k] = whole[k]
@@ -778,9 +792,13 @@ class Toolbox:
                             for x in a.attributes):
             hint = (" Power (kW) needs voltage and power factor, which are not measured: amps are motor current, "
                     "not power." if _unit_key(unit) in ("kw", "w", "mw", "hp", "kwh") else "")
+            where = sorted({f"{b.name} {x.name}" for b in self.plant.assets for x in b.attributes
+                            if _unit_key(x.unit) == _unit_key(unit)})
+            hint += (f" Signals measured in {unit}: {where}. If the user meant one of those, call current_status "
+                     "for that asset." if where else "")
             raise ToolError(f"No signal of {a.name} can be given in {unit} (units here: "
-                            f"{sorted({x.unit for x in a.attributes if x.unit})}).{hint} Tell the user the value in "
-                            "its own unit and that it cannot be converted.")
+                            f"{sorted({x.unit for x in a.attributes if x.unit})}).{hint} Otherwise tell the user the "
+                            "value in its own unit and that it cannot be converted.")
         rows = []
         for attr in a.attributes:
             last_hour = self.src.interpolated_values(attr.tag, t - pd.Timedelta("1h"), t, "1min").dropna()
