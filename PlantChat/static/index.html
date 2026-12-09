@@ -90,11 +90,13 @@
 // in static/, a route for it in app.py, and one line here.
 const ICON = {
   chat: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/>',
+  artifacts: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/><path d="M9 13h6"/><path d="M9 17h4"/>',
   builder: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M10 6.5h6.5v7.5"/>',
 };
 const MODES = [
   {id: "chat", label: "Chat", src: "/chat", icon: ICON.chat},
   {id: "builder", label: "Plant builder", src: "/builder", icon: ICON.builder},
+  {id: "artifacts", label: "Artifacts", src: "/artifacts", icon: ICON.artifacts},
 ];
 const $ = id => document.getElementById(id);
 const frames = {}, buttons = {};
@@ -111,6 +113,7 @@ MODES.forEach((m, i) => {
 
 function show(id) {
   const m = MODES.find(x => x.id === id) || MODES[0];
+  const fresh = !frames[m.id];
   if (!frames[m.id]) {               // a page loads the first time its mode is opened, so it lays out at full size
     const f = document.createElement("iframe");
     f.src = m.src; f.title = m.label;
@@ -120,6 +123,7 @@ function show(id) {
   for (const [k, f] of Object.entries(frames)) f.classList.toggle("on", k === m.id);
   for (const [k, b] of Object.entries(buttons)) b.classList.toggle("on", k === m.id);
   current = m.id;
+  if (!fresh) { try { frames[m.id].contentWindow.onShow?.(); } catch {} }   // e.g. Artifacts reloads its list
   if (location.hash !== "#" + m.id) history.replaceState(null, "", "#" + m.id);
   document.title = m.id === "chat" ? "PlantChat" : `${m.label} · PlantChat`;
   setTimeout(() => { try { frames[m.id].contentWindow.focus(); } catch {} }, 0);
@@ -129,6 +133,11 @@ function show(id) {
 window.plantShell = {
   setUnsaved(id, on) { buttons[id]?.classList.toggle("has-unsaved", !!on); },
   show,
+  openArtifact(id) {             // the chat's "Calculation report" button
+    show("artifacts");
+    const f = frames.artifacts, go = () => f.contentWindow.selectReport?.(id);
+    if (f.contentWindow?.selectReport) go(); else f.addEventListener("load", go, {once: true});
+  },
 };
 
 $("newchat").onclick = async () => {

@@ -7,6 +7,10 @@
 datasource_config: ../PlantData/config.yaml
 plant_file: ../PlantData/demo/plant.yaml
 
+# Every answer gets a calculation report (PDF: blocks, parameters, results) in this folder,
+# shown in the Artifacts mode. It holds plant data, so it is kept out of git.
+reports_dir: reports
+
 llm:
   provider: ollama
   model: qwen3:8b            # any Ollama model with tool calling, e.g. llama3.1:8b, qwen3:14b

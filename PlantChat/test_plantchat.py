@@ -682,5 +682,103 @@ class TestAgent(unittest.TestCase):
         from agent import _cannot_note
         self.assertIn("divide by zero", _cannot_note("Trend compactor 1 amps divided by 0 for the last day", "ok"))
 
+@unittest.skipUnless(EVENTS.exists(), "run PlantData/demo/simulate.py first")
+class TestReport(unittest.TestCase):
+    """The calculation report written for every answer (Artifacts mode)."""
+
+    def _record(self):
+        tb = Toolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))
+        agent = Agent(FakeLLM([
+            {"content": "", "tool_calls": [
+                {"name": "statistics", "arguments": {"signal": "compactor 1 amps", "start": "*-7d", "end": "*"}},
+                {"name": "trend", "arguments": {"signals": ["compactor 1 amps - compactor 2 amps"], "start": "*-1d"}},
+                {"name": "find_stops", "arguments": {"asset": "no such thing"}}]},
+            {"content": "Compactor 1 averaged 103.21 A.", "tool_calls": []}]), tb)
+        out = agent.ask("average compactor 1 amps last week and the difference trend")
+        rec = json.loads(json.dumps({k: v for k, v in out.items() if k != "charts"}, default=str))
+        rec.update(question="average compactor 1 amps last week and the difference trend", model="fake",
+                   charts=out["charts"], thinking=[{"round": 0, "text": "plan: statistics then trend"}])
+        return rec
+
+    def test_trace_holds_results_and_charts(self):
+        rec = self._record()
+        stats, trend, stops = rec["trace"]
+        self.assertEqual(stats["result"]["average"], 103.21)
+        self.assertEqual(trend["charts"], [0])
+        self.assertFalse(stops["ok"])
+
+    def test_numbers_are_traced_to_steps(self):
+        import report
+        rec = self._record()
+        rec["answer"] = "Compactor 1 averaged 103.21 A, the maximum was 157.08 A, and 4242.4 came from nowhere."
+        rows = {n: (step, check) for n, step, check in report.trace_numbers(rec)}
+        self.assertEqual(rows["103.21"][0], "s1")
+        self.assertIn("NOT FOUND", rows["4242.4"][1])
+
+    def test_pdf_and_listing(self):
+        import report
+        rec = self._record()
+        with tempfile.TemporaryDirectory() as d:
+            summary = report.save(rec, d)
+            folder = Path(d) / summary["id"]
+            self.assertTrue((folder / summary["file"]).read_bytes()[:5] in (b"%PDF-", b"<!DOC"))
+            self.assertTrue((folder / "chart1.png").exists())
+            saved = json.loads((folder / "record.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["trace"][0]["tool"], "statistics")
+            self.assertEqual(summary["blocks"], ["statistics", "trend", "find_stops"])
+            self.assertEqual(summary["failed"], 1)
+            self.assertEqual(report.list_reports(d)[0]["id"], summary["id"])
+            # only the report's own files are served
+            self.assertIsNotNone(report.report_file(d, summary["id"], summary["file"]))
+            self.assertIsNone(report.report_file(d, "..", "record.json"))
+            self.assertIsNone(report.report_file(d, summary["id"], "../../x.pdf"))
+
+    def test_html_when_no_pdf_library(self):
+        import report
+        rec = self._record()
+        with tempfile.TemporaryDirectory() as d:
+            report.write_html(rec, Path(d) / "r.html")
+            text = (Path(d) / "r.html").read_text(encoding="utf-8")
+            self.assertIn("Step s1: statistics", text)
+            self.assertIn("plan: statistics then trend", text)
+
+    def test_unknown_block_and_minimal_record(self):
+        import report
+        items = report.layout({"question": "q", "answer": "a", "trace": [
+            {"tool": "some_new_block", "arguments": {"x": 1}, "ok": True, "result": {"y": [{"a": 1, "b": 2}]}}]})
+        kinds = [k for k, _ in items]
+        self.assertIn("table", kinds)
+        self.assertTrue(any(k == "note" and "No method description" in v for k, v in items))
+
+    def test_chained_plan_report(self):
+        import report
+        try:
+            from advanced import ChainToolbox
+        except ImportError:
+            self.skipTest("no chained blocks on this branch")
+        tb = ChainToolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))
+        plan = {"goal": "amps before each trip", "steps": [
+            {"id": "trips", "block": "find_stops", "args": {"asset": "compactor 2", "only_trips": True}},
+            {"id": "win", "block": "event_window", "args": {"signals": ["compactor 2 amps"], "times": "$trips.events",
+                                                            "before": "1h"}},
+            {"id": "pct", "block": "compute", "args": {
+                "expression": "$win.summary[0].mean_change_vs_baseline / $win.summary[0].mean_of_baseline_averages "
+                              "* 100", "label": "percent change"}}]}
+        llm = FakeLLM([{"content": "", "tool_calls": [{"name": "run_plan", "arguments": plan}]},
+                       {"content": "Amps rose before the trips.", "tool_calls": []}])
+        llm.think = False
+        out = Agent(llm, tb, mode="auto").ask("what happened to compactor 2 amps in the hour before each trip?")
+        rec = json.loads(json.dumps({k: v for k, v in out.items() if k != "charts"}, default=str))
+        rec["charts"] = out["charts"]
+        items = report.layout(rec)
+        heads = [v for k, v in items if k in ("h1", "h2")]
+        self.assertIn("Plans", heads)
+        self.assertIn("Step pct: compute", heads)
+        self.assertTrue(any(k == "note" and "uses the output of win" in v.lower() for k, v in items))
+        with tempfile.TemporaryDirectory() as d:
+            summary = report.save(rec, d)
+            self.assertEqual(summary["blocks"], ["find_stops", "event_window", "compute"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

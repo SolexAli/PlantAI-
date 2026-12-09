@@ -1,1 +1,2 @@
 pywebview>=6   # the desktop window (uses Edge WebView2, built into Windows 11)
+fpdf2>=2.7     # calculation report PDFs (without it, reports are written as HTML)

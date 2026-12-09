@@ -16,8 +16,8 @@ question ──► LLM (Qwen3 8B in Ollama) ──► tool call (JSON) ──►
 1. Install Ollama: `winget install Ollama.Ollama` (or https://ollama.com/download).
 2. Pull the model (about 5 GB, fits on an 8 GB GPU): `ollama pull qwen3:8b`
 3. Make sure the mock data exists: `python PlantData\demo\simulate.py`
-4. Install the desktop-window package: `.venv\Scripts\pip install -r PlantChat\requirements.txt`
-   (pywebview, which uses the Edge WebView2 runtime built into Windows 11).
+4. Install the desktop-window and report packages: `.venv\Scripts\pip install -r PlantChat\requirements.txt`
+   (pywebview, which uses the Edge WebView2 runtime built into Windows 11, and fpdf2 for the report PDFs).
 
 ## Run
 
@@ -29,7 +29,7 @@ Double-click `PlantChat\PlantChat.cmd`, or:
 
 This opens PlantChat in its own desktop window, light or dark to match Windows. Like the
 Claude app, it is one window with a sidebar on the left that switches between modes:
-**Chat** (Ctrl+1) and **Plant builder** (Ctrl+2). Each mode keeps its state while you switch,
+**Chat** (Ctrl+1), **Plant builder** (Ctrl+2) and **Artifacts** (Ctrl+3). Each mode keeps its state while you switch,
 so a half-finished chat or unsaved plant model edits are still there when you come back
 (an orange dot next to Plant builder means unsaved changes). **New chat** clears the
 conversation. Ctrl+B collapses the sidebar to icons. The model starts loading as soon as
@@ -41,6 +41,26 @@ the window opens (the dot at the bottom of the sidebar turns green when it's rea
 ```
 
 Under each answer, "Plan" shows which blocks the model called and with what arguments.
+
+## Artifacts: a calculation report for every answer
+
+Every answer writes a PDF report so the calculation can be checked (`report.py`). The
+**Calculation report** button under an answer, or the **Artifacts** mode in the sidebar, shows it.
+Each report has:
+
+- the question, the answer as given, the model, plant model and how far the data goes;
+- per block: what it does, a parameter table (what the model sent, what was actually used,
+  arguments dropped by the checks, and the defaults that applied), the method as formulas,
+  every value the block returned, and its charts;
+- a table that traces each number in the answer to the step whose result holds it, and flags
+  numbers found in no result;
+- Python code that re-runs the same block calls, and the model's reasoning if thinking is on.
+
+No LaTeX install is needed: the PDF is made with fpdf2 and the formulas are LaTeX maths drawn by
+matplotlib. Without fpdf2 the report is written as HTML instead. Reports go to `PlantChat\reports\`
+(`reports_dir` in the config), one folder per answer with `report.pdf`, the chart PNGs and
+`record.json` (the full machine-readable record). They hold plant data, so git ignores them.
+`--ask` writes a report too and prints its path.
 
 ## Plant model builder (the semantic layer)
 
@@ -195,6 +215,7 @@ or lower `num_ctx` to 24576 in `config.local.yaml`.
 | `analysis.py` | The maths the blocks use: formulas, smoothing, correlation, regression, curve fits |
 | `app.py`, `static/index.html` | Local web server, the desktop window (pywebview) and the app shell: the sidebar that switches modes |
 | `static/chat.html` | The chat mode |
+| `report.py`, `static/artifacts.html` | The calculation report of each answer (PDF) and the Artifacts mode that lists them |
 | `static/builder.html` | The Plant builder mode: templates, the asset canvas with links, tags and nicknames |
 | `PlantChat.cmd`, `PlantModel.cmd` | Double-click launchers (starting in Chat or in Plant builder), without a console window |
 | `test_chaining.py` | Tests for references, plans, compute, the router, the new blocks and the context limit |
