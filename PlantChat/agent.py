@@ -185,6 +185,25 @@ _CANNOT = [
 ]
 
 
+def _invalid_dates(text):
+    """Dates written in the text that do not exist ('2026-02-30', 'February 30 2026')."""
+    out = []
+    for y, mo, d in re.findall(r"\b(\d{4})-(\d{2})-(\d{2})\b", text):
+        try:
+            pd.Timestamp(year=int(y), month=int(mo), day=int(d))
+        except ValueError:
+            out.append(f"{y}-{mo}-{d}")
+    pat = "|".join(_MONTH_NAMES)
+    found = [(m, d, y) for m, d, y in re.findall(rf"\b({pat})\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(\d{{4}})\b", text, re.I)]
+    found += [(m, d, y) for d, m, y in re.findall(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({pat}),?\s+(\d{{4}})\b", text, re.I)]
+    for m, d, y in found:
+        try:
+            pd.Timestamp(year=int(y), month=_MONTH_NAMES.index(m.lower()) + 1, day=int(d))
+        except ValueError:
+            out.append(f"{m} {d} {y}")
+    return out
+
+
 def _cannot_note(question, answer):
     """'I can't send emails.' when the question asks for something the app cannot do and the answer doesn't say so."""
     if re.search(r"\bcan(?:no|')t\b|\bunable\b|\bnot able\b|\bno access\b|\bdo(?:es)? not have\b", answer, re.I):
@@ -343,6 +362,18 @@ class Agent:
             return       # the block itself reports bad times
         finally:
             self.tb.notes = []
+        for bad in _invalid_dates(question):
+            raise ToolError(f"The user's date {bad!r} does not exist. Do not use a nearby date: ask the user which "
+                            "date they mean.")
+        today = self.tb.src.now().normalize()
+        if re.search(r"\byesterday\b", q):
+            y = today - pd.Timedelta("1D")
+            if s.normalize() != y and not re.search(r"\d{4}-\d{2}-\d{2}", q):
+                raise ToolError(f"'Yesterday' is {y:%Y-%m-%d}, but this call starts {s:%Y-%m-%d %H:%M}. Use "
+                                f"{y:%Y-%m-%d} (with the clock time the user gave, if any).")
+        if re.search(r"week-?ends?|week-?days?", q) and name in ("statistics", "trend") and not args.get("days"):
+            raise ToolError("The user asked about weekends or weekdays only. Call statistics with "
+                            "days='weekends' (or 'weekdays'); trend cannot filter days.")
         days = [d for d in _WEEKDAYS if re.search(rf"\b{d}\b", q)]
         if days and not re.search(r"\d{4}-\d{2}-\d{2}", q):
             today = self.tb.src.now().normalize()
@@ -365,11 +396,17 @@ class Agent:
             return
         lo, hi = getattr(self.tb.src, "data_start", None), self.tb.src.now()
         want = None
-        m = re.search(r"\b(" + "|".join(_MONTH_NAMES) + r")\s+((?:19|20)\d\d)\b", q)
+        if re.search(r"\bthis year\b", q):
+            a = pd.Timestamp(f"{hi.year}-01-01", tz=s.tz)
+            want = (a, a + pd.DateOffset(years=1), f"this year ({hi.year})")
+        elif re.search(r"\blast year\b", q):
+            a = pd.Timestamp(f"{hi.year - 1}-01-01", tz=s.tz)
+            want = (a, a + pd.DateOffset(years=1), f"last year ({hi.year - 1})")
+        m = None if want else re.search(r"\b(" + "|".join(_MONTH_NAMES) + r")\s+((?:19|20)\d\d)\b", q)
         if m:
             a = pd.Timestamp(f"{m.group(2)}-{_MONTH_NAMES.index(m.group(1)) + 1:02d}-01", tz=s.tz)
             want = (a, a + pd.DateOffset(months=1), f"{m.group(1).title()} {m.group(2)}")
-        else:
+        elif not want:
             y = re.search(r"\b(?:in|during|for|of|over|throughout)\s+((?:19|20)\d\d)\b", q)
             if y and not re.search("|".join(_MONTH_NAMES), q):
                 a = pd.Timestamp(f"{y.group(1)}-01-01", tz=s.tz)
@@ -377,7 +414,7 @@ class Agent:
         if want:
             a, b, label = want
             a, b = max(a, lo) if lo is not None else a, min(b, hi)
-            if a < b and (s > a or e < b):
+            if a < b and (s != a or e != b):
                 raise ToolError(f"The user asked about all of {label}, but this call covers {s:%Y-%m-%d %H:%M} to "
                                 f"{e:%Y-%m-%d %H:%M}. Use start '{a:%Y-%m-%d}' and end '{(b - pd.Timedelta('1min')):%Y-%m-%d}'.")
 

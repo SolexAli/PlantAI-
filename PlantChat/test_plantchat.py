@@ -377,6 +377,25 @@ class TestStressFixes(unittest.TestCase):
         amps = self.data.loc["2026-10", "DEMO.CP301.AMPS"]
         self.assertIn(f"{round((amps > 18).sum() / 60, 1)} h running", r["running_only"])
 
+    def test_b51_days_filter_and_unit_in_current_status(self):
+        nov = self.data.loc["2026-11", "DEMO.WB502.TPH"]
+        r = self.call("statistics", signal="product tph", start="2026-11", end="2026-11", days="weekends")
+        self.assertEqual(r["average"], round(nov[nov.index.dayofweek >= 5].mean(), 2))
+        r = self.call("current_status", asset="compactor 2", at="2026-11-30 03:00", unit="degF")
+        temp = self.data.loc["2026-11-30 03:00", "DEMO.CP302.TEMP"]
+        self.assertEqual(r["values"][2]["value_in_degF"], round(temp * 1.8 + 32, 2))
+
+    def test_b52_range_comparison_is_given_in_words(self):
+        r = self.call("statistics", signal="screen load", start="2026-11-29", end="2026-11-29")
+        self.assertEqual(r["compared_with_normal_range"]["maximum"], "within the normal range")
+
+    def test_b53_running_hours_hint_and_total_stopped_time(self):
+        with self.assertRaises(ToolError) as ctx:
+            self.call("statistics", signal="elevator amps", start="2025", end="2025", unit="hour")
+        self.assertIn("running_only", str(ctx.exception))
+        r = self.call("find_stops", asset="elevator", start="2025", end="2025")
+        self.assertIn("total_stopped_time", r)
+
     def test_b22_interval_rows_are_exact(self):
         r = self.call("statistics", signal="compactor 2 temperature", start="2026-11-30 06:00",
                       end="2026-11-30 12:00", interval="1h")
@@ -567,6 +586,20 @@ class TestAgent(unittest.TestCase):
         r, _ = tb.call("find_stops", asset="compactor 2")
         self.assertLessEqual(len(r["events"]), 12)
         self.assertEqual(r["longest_event"]["duration"], "47.4 h")
+
+    def test_b48_impossible_date_in_question_is_not_replaced(self):
+        self._refused("statistics", {"signal": "compactor 1 amps", "start": "2026-02-28", "end": "2026-03-01"},
+                      "What was the maximum compactor 1 amps on February 30 2026?")
+
+    def test_b49_this_year_and_yesterday(self):
+        self._refused("find_stops", {"asset": "compactor 1", "start": "2025-01-01", "end": "2026-12-01"},
+                      "Email my manager the list of compactor 1 trips this year")
+        self._refused("current_status", {"asset": "compactor 2", "at": "2026-11-29 03:00"},
+                      "What was compactor 2 temperature at 3am yesterday in Fahrenheit?")
+
+    def test_b50_weekends_need_the_days_filter(self):
+        self._refused("statistics", {"signal": "product tph", "start": "2026-11-01", "end": "2026-11-30"},
+                      "What was the average product tph on weekends in November 2026?")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

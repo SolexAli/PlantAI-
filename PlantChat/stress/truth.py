@@ -112,6 +112,24 @@ def main():
     g = col("GT202.STATE", slice("2025-01-01", "2025-12-31 23:59"))
     off = (g == 0) & (g.shift() == 1)
     T["r3_18 gate2 OFF switches 2025"] = int(off.sum())
+    # round 4
+    T["r4_01 elevator amps Wed 2026-11-25"] = round(col("EL101.AMPS", slice("2026-11-25", "2026-11-25 23:59")).mean(), 2)
+    T["r4_02 C1 trips 2024"] = len(trips(1, 2024))
+    T["r4_04 C1 week max (trip 160)"] = round(col("CP301.AMPS", WEEK).max(), 2)
+    T["r4_05 overs Aug 2025"] = round(col("WB501.TPH", slice("2025-08-01", "2025-08-31 23:59")).mean(), 2)
+    T["r4_06 overs tonnes week"] = round(col("WB501.TPH", WEEK).mean() * 168, 1)
+    T["r4_08 C2 gap 11-20..11-25"] = round(col("CP302.GAP", slice("2026-11-20", "2026-11-25 23:59")).mean(), 2)
+    sc = col("SC401.LOAD", WEEK).resample("1D").max().round(2).tolist()
+    T["r4_09 screen daily max this week"] = sc
+    nov = col("WB502.TPH", NOV)
+    T["r4_10 product Nov weekends"] = round(nov[nov.index.dayofweek >= 5].mean(), 2)
+    el = col("EL101.AMPS", slice("2025-01-01", "2025-12-31 23:59"))
+    T["r4_11 elevator run hours 2025"] = round((el > 10).sum() / 60, 1)
+    T["r4_12 C2 temp 2026-11-30 03:00 degF"] = round(D.loc["2026-11-30 03:00", "DEMO.CP302.TEMP"] * 1.8 + 32, 2)
+    T["r4_13 C2 amps daily max last 5d"] = col("CP302.AMPS", slice("2026-11-26", None)).resample("1D").max().round(2).tolist()
+    T["r4_14 product min week all"] = round(col("WB502.TPH", WEEK).min(), 2)
+    d = col("CP301.AMPS", slice("2026-11-27", "2026-11-27 23:59")) - col("CP302.AMPS", slice("2026-11-27", "2026-11-27 23:59"))
+    T["r4_15 C1-C2 2026-11-27 avg/min/max"] = (round(d.mean(), 2), round(d.min(), 2), round(d.max(), 2))
     for k, v in T.items():
         print(f"{k:38} {v}")
 

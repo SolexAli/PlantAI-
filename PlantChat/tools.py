@@ -125,6 +125,20 @@ def _interval(text):
     return step
 
 
+def _day_filter(text):
+    """'weekends', 'weekdays', 'mon,tue' -> weekday numbers (Monday = 0)."""
+    t = str(text).lower()
+    if "weekend" in t:
+        return [5, 6]
+    if "weekday" in t or "work" in t:
+        return [0, 1, 2, 3, 4]
+    names = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+    out = [i for i, n in enumerate(names) if n in t]
+    if not out:
+        raise ToolError(f"days {text!r}: use 'weekends', 'weekdays' or day names like 'mon, tue'.")
+    return out
+
+
 def _unit_key(u):
     u = str(u or "").strip().lower().replace("°", "deg").replace(" ", "")
     return {"c": "degc", "degreesc": "degc", "celsius": "degc", "f": "degf", "fahrenheit": "degf", "kelvin": "k",
@@ -283,6 +297,10 @@ class Toolbox:
             out["percent_time_above_normal"] = _round(100 * (s > hi).mean(), 1)
             out["percent_time_below_normal"] = _round(100 * (s < lo).mean(), 1)
             out["minutes_above_normal"] = int(round((s > hi).sum() * self._step_minutes(s)))
+            where = lambda v: "within the normal range" if lo <= v <= hi else ("ABOVE the normal range" if v > hi
+                                                                               else "BELOW the normal range")
+            out["compared_with_normal_range"] = {"average": where(s.mean()), "maximum": where(s.max()),
+                                                 "minimum": where(s.min())}
             out["minutes_below_normal"] = int(round((s < lo).sum() * self._step_minutes(s)))
             span = hi - lo
             if s.max() > hi:
@@ -534,7 +552,7 @@ class Toolbox:
 
     # -- block 2: statistics -----------------------------------------------------
     def statistics(self, signal, start=None, end=None, interval=None, smoothing=None, running_only=False, unit=None,
-                   above=None, below=None):
+                   above=None, below=None, days=None):
         s, e = self._times(start, end, "*-1d")
         step = _interval(interval) if interval else None
         if step is not None:
@@ -554,6 +572,14 @@ class Toolbox:
             kept = (f"only the {_round(100 * mask.mean(), 1)}% of the period when {used} was running: "
                     f"{_round(mask.mean() * hours, 1)} h running out of {_round(hours, 1)} h"
                     if used else "no running signal for this asset, so all data was used")
+        picked = None
+        if days:
+            keep = _day_filter(days)
+            line.series = line.series[line.series.index.dayofweek.isin(keep)]
+            if line.series.empty:
+                raise ToolError(f"No {days} in this period.")
+            names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+            picked = f"only {', '.join(names[d] for d in sorted(keep))}: {len(set(line.series.index.date))} days"
         converted = self._convert(line, unit)
         whole = {"period": f"{_fmt_time(s)} to {_fmt_time(e)}", **self._stats(line)}
         valid = line.series.dropna()
@@ -567,7 +593,7 @@ class Toolbox:
             hit = test(valid, x)
             whole[f"time_{word}_{x:g}"] = (f"{int(round(hit.sum() * self._step_minutes(valid)))} min "
                                           f"({_round(100 * hit.mean(), 1)}% of the valid data)")
-        for k, v in (("running_only", kept), ("unit_conversion", converted), ("note", line.note)):
+        for k, v in (("running_only", kept), ("days", picked), ("unit_conversion", converted), ("note", line.note)):
             if v:
                 whole[k] = v
         if step is None:
@@ -581,7 +607,7 @@ class Toolbox:
         out = {"signal": line.label, "unit": line.unit, "period": whole["period"],
                "whole_period": overall, "interval": interval, "rows": rows,
                "how_to_answer": "the user asked per interval: list every row (from, and the figure asked for)"}
-        for k in ("running_only", "unit_conversion", "note"):
+        for k in ("running_only", "days", "unit_conversion", "note"):
             if k in whole:
                 out[k] = whole[k]
         return out, []
@@ -594,6 +620,10 @@ class Toolbox:
                 or (line.unit and _unit_key(line.unit) in _unit_key(unit))):
             return None      # not a unit to convert to ('% of time', a list of units): nothing to do
         rule = UNIT_CONVERSIONS.get((_unit_key(line.unit), _unit_key(unit)))
+        if rule is None and re.fullmatch(r"\s*(h|hr|hrs|hours?|min|mins|minutes?|days?|s|sec|seconds?)\s*", str(unit), re.I):
+            raise ToolError(f"'{unit}' is a time, not a unit of {line.unit}. For how long equipment ran, call "
+                            "statistics with running_only=true (it reports hours running); for how long a signal was "
+                            "above or below a value, use above= or below=.")
         if rule is None:
             raise ToolError(f"Cannot convert {line.unit or 'this signal'} to {unit}. Known conversions from "
                             f"{line.unit}: {sorted(t for f, t in UNIT_CONVERSIONS if f == _unit_key(line.unit)) or 'none'}. "
@@ -649,6 +679,9 @@ class Toolbox:
                   "what": "trips (stop after exceeding trip limit)" if only_trips else "all stops",
                   "count": len(events)}
         if events:
+            total = sum((((pd.Timestamp(x["restarted_at"]).tz_localize(s.tz) if x["restarted_at"] != "still stopped"
+                           else e) - pd.Timestamp(x["stopped_at"]).tz_localize(s.tz)) for x in events), pd.Timedelta(0))
+            result["total_stopped_time"] = f"{_duration(total)} over all {len(events)} stops"
             result["last_event"] = events[-1]
             result["longest_event"] = max(events, key=lambda x: (
                 (pd.Timestamp(x["restarted_at"]).tz_localize(s.tz) if x["restarted_at"] != "still stopped" else e)
@@ -725,7 +758,7 @@ class Toolbox:
         return result, []
 
     # -- block 4: current status -------------------------------------------------
-    def current_status(self, asset, at=None):
+    def current_status(self, asset, at=None, unit=None):
         a = self._asset(asset)
         t = self._time(at or "*")
         rows = []
@@ -743,6 +776,9 @@ class Toolbox:
                     lo, hi = attr.normal_range
                     row["status"] = "normal" if lo <= v <= hi else ("HIGH" if v > hi else "LOW")
                     row["normal_range"] = [lo, hi]
+                rule = UNIT_CONVERSIONS.get((_unit_key(attr.unit), _unit_key(unit))) if unit else None
+                if rule and not attr.states:
+                    row[f"value_in_{unit}"] = _round(v * rule[0] + rule[1])
             rows.append(row)
         return {"asset": a.name, "time": _fmt_time(t), "values": rows}, []
 
@@ -1029,6 +1065,8 @@ TOOL_SCHEMAS = [
             "above": {"type": "number", "description": "Optional threshold: how long the signal was above it "
                                                          "('how many minutes over 125 A')."},
             "below": {"type": "number", "description": "Optional threshold: how long the signal was below it."},
+            "days": {"type": "string", "description": "Optional: only these days of the week, e.g. 'weekends', "
+                                                       "'weekdays' or 'mon, fri'."},
         }, "required": ["signal", "start"]}}},
     {"type": "function", "function": {
         "name": "correlate",
@@ -1093,5 +1131,6 @@ TOOL_SCHEMAS = [
         "parameters": {"type": "object", "properties": {
             "asset": {"type": "string", "description": "Asset in plain words, e.g. 'screen'."},
             "at": {"type": "string", "description": "Optional point in time instead of now. " + TIME_HELP},
+            "unit": {"type": "string", "description": UNIT_HELP},
         }, "required": ["asset"]}}},
 ]
