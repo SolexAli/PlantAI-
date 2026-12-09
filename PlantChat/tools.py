@@ -178,10 +178,12 @@ class Toolbox:
         self.src = source
         self.theme = "light"   # the chat window sets "dark" so charts match it
         self.notes = []        # things the model must tell the user, collected during one call
+        self.extra = {}        # full data of the last call (every event) for later chained steps, not for the model
 
     def call(self, name, **args):
         """Run one block; notes collected on the way (a period cut to the history) go into the result."""
         self.notes = []
+        self.extra = {}
         result, charts = getattr(self, name)(**args)
         if self.notes and isinstance(result, dict):
             result["important"] = list(dict.fromkeys(self.notes))
@@ -717,6 +719,7 @@ class Toolbox:
             result["note"] = (f"only the last {MAX_EVENTS} of {len(events)} are listed; count, last_event and "
                               "longest_event cover all of them. Ask with a shorter period to list others")
         result["events"] = events[-MAX_EVENTS:]
+        self.extra["events"] = events
         return result, []
 
     def _plant_down(self, s, e):
@@ -778,6 +781,7 @@ class Toolbox:
             result["note"] = (f"only the last {MAX_EVENTS} of {len(events)} are listed; count, last_event and "
                               "longest_event cover all of them. Ask with a shorter period to list others")
         result["events"] = events[-MAX_EVENTS:]
+        self.extra["events"] = events
         return result, []
 
     # -- block 4: current status -------------------------------------------------

@@ -53,7 +53,7 @@ def build(config_path=HERE / "config.yaml", plant_file=None):
     from datasource import get_source
     from llm import make_llm
     from plant import Plant
-    from tools import Toolbox
+    from advanced import ChainToolbox as Toolbox   # the original blocks plus the chainable ones
 
     plant_path = Path(plant_file).resolve() if plant_file else (Path(config_path).parent / cfg["plant_file"]).resolve()
     if not plant_path.exists():
@@ -63,7 +63,7 @@ def build(config_path=HERE / "config.yaml", plant_file=None):
     plant.mtime = plant_path.stat().st_mtime
     toolbox = Toolbox(plant, get_source(ds_config))
     llm = make_llm(cfg["llm"])
-    return cfg, Agent(llm, toolbox), llm
+    return cfg, Agent(llm, toolbox, mode=(cfg.get("agent") or {}).get("mode", "auto")), llm
 
 
 # the app window (sidebar + modes) and the page of each mode
@@ -250,8 +250,12 @@ def main():
         except Exception as exc:
             print(f"WARNING: {exc}")
         out = agent.ask(args.ask)
+        print(f"[{out['mode']} mode: {out['mode_reason']}]")
+        for th in out.get("thinking", []):
+            print(f"  (thought {len(th['text'])} chars in round {th['round']})")
         for step in out["trace"]:
-            print("  ->", step["tool"], json.dumps(step["arguments"]), "" if step["ok"] else f"ERROR {step['error']}")
+            print(f"  -> {step['id']}", step["tool"], json.dumps(step["arguments"], default=str),
+                  "" if step["ok"] else f"ERROR {step['error']}")
         print(out["answer"])
         print(f"({out['seconds']} s, {len(out['charts'])} chart(s))")
         return

@@ -1,0 +1,680 @@
+"""
+Richer function blocks for multi-step questions, and the schemas the model sees for them.
+
+    find_excursions   episodes when a signal was above/below a limit (or outside its normal range)
+    event_window      each signal in a window around many event times, aligned on the event
+    compare_periods   the same signals over several periods, with the change from the first
+    distribution      percentiles and a histogram
+    change_points     when a signal's level shifted, and by how much
+    rank_signals      several signals ranked by one statistic
+    compute           arithmetic on earlier results ('$s1.average / $s2.average * 100')
+
+They are made to be chained: event_window takes the events of find_stops or find_excursions
+as its times, compare_periods takes periods built from earlier results, compute works on any
+number an earlier step returned. The language model only wires them together; every number
+is calculated here. Nothing in this file knows the plant: names go through the plant model.
+"""
+
+import numpy as np
+import pandas as pd
+import matplotlib.dates as mdates
+import matplotlib.pyplot as plt
+
+import analysis as an
+import planner
+import tools as T
+from tools import ToolError, Toolbox, _fmt_time, _round, _sig, _duration, _td_text
+
+MAX_EVENTS_WINDOW = 60        # events analysed by event_window (the most recent ones)
+EVENT_TIME_KEYS = ("stopped_at", "start", "time", "at", "from", "time_of_max", "time_of_peak", "time_of_min")
+
+
+def _segments(mask):
+    """Runs of True in a boolean Series: list of (first index, last index)."""
+    if not mask.any():
+        return []
+    run_id = (mask != mask.shift()).cumsum()
+    return [(b.index[0], b.index[-1]) for _, b in mask[mask].groupby(run_id[mask])]
+
+
+def binary_segmentation(values, max_changes=4, min_size=None, penalty=None):
+    """Level shifts in a 1-D array: greedy binary segmentation on the squared error.
+    A split is kept only when it removes more error than `penalty` (default: a strict BIC-like
+    limit based on the noise of the series), so noise does not show up as a change.
+    Returns sorted split positions."""
+    x = np.asarray(values, dtype=float)
+    n = len(x)
+    min_size = min_size or max(5, n // 40)
+    if n < 2 * min_size:
+        return []
+    # noise from the first differences (robust to the shifts themselves); autocorrelated process
+    # data has smaller step-to-step noise than its real spread, so the penalty is generous
+    d = np.diff(x)
+    sigma = 1.4826 * np.median(np.abs(d - np.median(d))) / np.sqrt(2)
+    sigma = max(sigma, 0.25 * np.std(x), 1e-12)
+    penalty = penalty if penalty is not None else 12 * np.log(n) * sigma ** 2
+
+    def best_split(a, b):
+        seg = x[a:b]
+        m = len(seg)
+        if m < 2 * min_size:
+            return None, 0.0
+        c = np.cumsum(seg)
+        c2 = np.cumsum(seg ** 2)
+        total = c2[-1] - c[-1] ** 2 / m
+        k = np.arange(min_size, m - min_size + 1)
+        left = c2[k - 1] - c[k - 1] ** 2 / k
+        right = (c2[-1] - c2[k - 1]) - (c[-1] - c[k - 1]) ** 2 / (m - k)
+        gain = total - (left + right)
+        i = int(np.argmax(gain))
+        return a + int(k[i]), float(gain[i])
+
+    splits, segs = [], [(0, n)]
+    while len(splits) < max_changes:
+        cands = [(best_split(a, b), (a, b)) for a, b in segs]
+        (pos, gain), seg = max(cands, key=lambda c: c[0][1])
+        if pos is None or gain <= penalty:
+            break
+        splits.append(pos)
+        segs.remove(seg)
+        segs += [(seg[0], pos), (pos, seg[1])]
+    return sorted(splits)
+
+
+class ChainToolbox(Toolbox):
+    """The toolbox with the richer blocks. `extra` holds full data of the last call (every event,
+    every row) that later steps can reference but the model is not shown."""
+
+    # -- helpers -------------------------------------------------------------------------
+    def _event_times(self, times):
+        if isinstance(times, (str, dict)):
+            times = [times]
+        out = []
+        for item in times or []:
+            if isinstance(item, dict):
+                value = next((item[k] for k in EVENT_TIME_KEYS if item.get(k) not in (None, "")), None)
+            else:
+                value = item
+            if value in (None, "") or (isinstance(value, str) and value.startswith("...")):
+                continue
+            try:
+                out.append(self._time(planner.shift_time(value)))
+            except ToolError:
+                raise
+        if not out:
+            raise ToolError("No event times given. Pass a list of times, or the events of an earlier step such as "
+                            "'$s1.events' (from find_stops or find_excursions).")
+        return sorted(set(out))
+
+    def _window(self, text, name):
+        try:
+            return an.parse_window(str(text).lstrip("+-"), name)
+        except an.AnalysisError as exc:
+            raise ToolError(str(exc))
+
+    def _running_only(self, line, s, e):
+        if len(line.series) < 2:
+            return None
+        grid = line.series.index[1] - line.series.index[0]
+        mask, used = self._running_mask([line], s, e, grid)
+        mask = mask.reindex(line.series.index).fillna(True).astype(bool)
+        line.series = line.series[mask]
+        return (f"only times when {used} was running ({_round(100 * mask.mean(), 1)}% of the period)"
+                if used else "no running signal for this asset, so all data was used")
+
+    @staticmethod
+    def _limit_of(line, which):
+        a = line.attribute
+        if a is None:
+            return None
+        if which == "trip":
+            return a.trip_high
+        return a.normal_range
+
+    # -- find_excursions -------------------------------------------------------------------
+    def find_excursions(self, signal, start=None, end=None, above=None, below=None, limit=None,
+                        min_minutes=1, running_only=False):
+        s, e = self._times(start, end, "*-30d")
+        line = self._stats_line(signal, s, e)
+        used = self._running_only(line, s, e) if running_only else None
+        ser = line.series
+        above = None if above in (None, "") else float(above)
+        below = None if below in (None, "") else float(below)
+        what = []
+        if above is None and below is None:
+            if str(limit or "").lower().startswith("trip"):
+                above = self._limit_of(line, "trip")
+                if above is None:
+                    raise ToolError(f"{line.label} has no trip limit in the plant model. Give above= a number.")
+            else:
+                rng = self._limit_of(line, "normal")
+                if not rng:
+                    raise ToolError(f"{line.label} has no normal range in the plant model. Give above= or below=.")
+                below, above = rng
+        mask = pd.Series(False, index=ser.index)
+        if above is not None:
+            mask |= ser > above
+            what.append(f"above {above:g} {line.unit}")
+        if below is not None:
+            mask |= ser < below
+            what.append(f"below {below:g} {line.unit}")
+        step = pd.Timedelta(T.STATS_STEP) if len(ser) < 2 else (ser.index[1] - ser.index[0])
+        events = []
+        for a, b in _segments(mask):
+            t1 = b + step
+            if (t1 - a) < pd.Timedelta(minutes=float(min_minutes or 0)):
+                continue
+            part = ser[a:b]
+            hi_side = above is not None and part.max() > above
+            peak_t = part.idxmax() if hi_side else part.idxmin()
+            events.append({"start": _fmt_time(a), "end": _fmt_time(t1) if t1 < e else "still going",
+                           "duration": _duration(t1 - a), "minutes": int(round((t1 - a).total_seconds() / 60)),
+                           "peak": _round(part.loc[peak_t]), "time_of_peak": _fmt_time(peak_t),
+                           "average": _round(part.mean())})
+        total = sum(ev["minutes"] for ev in events)
+        result = {"signal": line.label, "unit": line.unit, "period": f"{_fmt_time(s)} to {_fmt_time(e)}",
+                  "condition": " or ".join(what), "min_minutes": min_minutes, "count": len(events),
+                  "total_time": f"{total} min ({_round(total / 60, 1)} h)",
+                  "percent_of_period": _round(100 * total / max((e - s).total_seconds() / 60, 1), 2)}
+        if used:
+            result["running_only"] = used
+        if events:
+            result["longest"] = max(events, key=lambda x: x["minutes"])
+            worst = max(events, key=lambda x: x["peak"]) if above is not None else min(events, key=lambda x: x["peak"])
+            result["worst_peak"] = worst
+            result["last"] = events[-1]
+        if len(events) > T.MAX_EVENTS:
+            result["note"] = (f"only the last {T.MAX_EVENTS} of {len(events)} are listed; every episode is "
+                              "available to later steps as $<this step>.events")
+        result["events"] = events[-T.MAX_EVENTS:]
+        self.extra["events"] = events
+
+        with plt.rc_context(self._style()):
+            fig, ax = plt.subplots(figsize=(8, 3.2))
+            step_draw = T._pick_interval(s, e)
+            if pd.Timedelta(step_draw) > step:
+                g = ser.resample(step_draw, **T._origin(step_draw, s))
+                ax.plot(g.mean().index, g.mean().values, lw=1, label=f"{line.label} ({step_draw} average)")
+                ax.fill_between(g.max().index, g.min().values, g.max().values, alpha=0.25, lw=0)
+            else:
+                ax.plot(ser.index, ser.values, lw=1, label=line.label)
+            for ev in events[-300:]:
+                a = pd.Timestamp(ev["start"]).tz_localize(s.tz)
+                b = e if ev["end"] == "still going" else pd.Timestamp(ev["end"]).tz_localize(s.tz)
+                ax.axvspan(a, b, color="tab:red", alpha=0.18, lw=0)
+            for v in (above, below):
+                if v is not None:
+                    ax.axhline(v, color="tab:red", ls="--", lw=0.8)
+            ax.set_ylabel(line.unit or "value")
+            ax.grid(alpha=0.3)
+            ax.legend(loc="upper left", fontsize=8)
+            ax.set_title(f"{len(events)} episodes {' or '.join(what)}  ({_fmt_time(s)} to {_fmt_time(e)})", fontsize=9)
+            ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(mdates.AutoDateLocator()))
+            png = self._png(fig)
+        return result, [png]
+
+    # -- event_window ----------------------------------------------------------------------
+    def event_window(self, signals, times, before="1h", after="0min", unit=None):
+        if isinstance(signals, str):
+            signals = [signals]
+        if not signals:
+            raise ToolError("Give at least one signal.")
+        if len(signals) > 4:
+            raise ToolError("At most 4 signals in one event_window; make another call for the rest.")
+        tb, ta = self._window(before, "before"), (pd.Timedelta(0) if str(after).strip() in ("0", "0min", "")
+                                                   else self._window(after, "after"))
+        if tb + ta <= pd.Timedelta(0):
+            raise ToolError("before + after must be longer than zero.")
+        if tb + ta > pd.Timedelta("3D"):
+            raise ToolError("The window is longer than 3 days; use a shorter before/after.")
+        ts = self._event_times(times)
+        note = None
+        if len(ts) > MAX_EVENTS_WINDOW:
+            note = f"{len(ts)} events given; only the last {MAX_EVENTS_WINDOW} were analysed"
+            ts = ts[-MAX_EVENTS_WINDOW:]
+        length = tb + ta
+        step = pd.Timedelta("1min") if length <= pd.Timedelta("12h") else pd.Timedelta("5min")
+        lo = getattr(self.src, "data_start", None)
+        rows, per_signal, curves = [], {}, {}
+        for t in ts:
+            row = {"event_time": _fmt_time(t)}
+            for text in signals:
+                a = t - tb - length                      # the same-length window just before, as a baseline
+                if lo is not None and a < lo:
+                    a = lo
+                b = min(t + ta, self.src.now())
+                line = self._line(text, a, b, step)
+                if unit:
+                    self._convert(line, unit)
+                ser = line.series
+                # the event minute itself belongs to 'after' (a stop's first minute is already stopped)
+                inside = (ser.index >= t - tb) & ((ser.index < t) if ta == pd.Timedelta(0) else (ser.index <= t + ta))
+                win, prev = ser[inside].dropna(), ser[ser.index < t - tb].dropna()
+                just_before = ser[ser.index < t].dropna()
+                key = line.label
+                cell = {"average": _round(win.mean()) if len(win) else None,
+                        "minimum": _round(win.min()) if len(win) else None,
+                        "maximum": _round(win.max()) if len(win) else None,
+                        "last_value_before_event": _round(just_before.iloc[-1]) if len(just_before) else None,
+                        "baseline_average": _round(prev.mean()) if len(prev) else None}
+                if cell["average"] is not None and cell["baseline_average"] is not None:
+                    cell["change_vs_baseline"] = _round(win.mean() - prev.mean())
+                row[key] = cell
+                per_signal.setdefault(key, {"unit": line.unit, "cells": []})["cells"].append(cell)
+                rel = pd.Series(ser.values, index=(ser.index - t) / pd.Timedelta("1min"))
+                curves.setdefault(key, []).append(rel)
+            rows.append(row)
+        summary = []
+        for key, d in per_signal.items():
+            cells = d["cells"]
+            avg = [c["average"] for c in cells if c["average"] is not None]
+            base = [c["baseline_average"] for c in cells if c["baseline_average"] is not None]
+            chg = [c["change_vs_baseline"] for c in cells if c.get("change_vs_baseline") is not None]
+            mx = [c["maximum"] for c in cells if c["maximum"] is not None]
+            summary.append({
+                "signal": key, "unit": d["unit"], "events": len(cells),
+                "mean_of_window_averages": _round(np.mean(avg)) if avg else None,
+                "mean_of_baseline_averages": _round(np.mean(base)) if base else None,
+                "mean_change_vs_baseline": _round(np.mean(chg)) if chg else None,
+                "events_where_it_rose": int(sum(c > 0 for c in chg)),
+                "events_where_it_fell": int(sum(c < 0 for c in chg)),
+                "highest_window_maximum": _round(max(mx)) if mx else None,
+            })
+        result = {"window": f"{_td_text(tb)} before to {_td_text(ta)} after each event",
+                  "baseline": f"the {_td_text(length)} just before each window",
+                  "events": len(ts), "summary": summary}
+        if note:
+            result["note"] = note
+        result["per_event"] = rows[-T.MAX_EVENTS:]
+        if len(rows) > T.MAX_EVENTS:
+            result["per_event_note"] = (f"only the last {T.MAX_EVENTS} of {len(rows)} events listed; the summary "
+                                        "covers all of them")
+        self.extra["per_event"] = rows
+
+        with plt.rc_context(self._style()):
+            fig, axes = plt.subplots(len(curves), 1, figsize=(8, 2.4 * len(curves) + 0.6), squeeze=False, sharex=True)
+            for ax, (key, cs) in zip(axes[:, 0], curves.items()):
+                for c in cs:
+                    ax.plot(c.index, c.values, color="grey", lw=0.6, alpha=0.35)
+                grid = np.arange(-(2 * length) / pd.Timedelta("1min"), ta / pd.Timedelta("1min") + 1,
+                                 step / pd.Timedelta("1min"))
+                aligned = pd.concat([c[~c.index.duplicated()].reindex(grid) for c in cs], axis=1)
+                ax.plot(grid, aligned.mean(axis=1).values, lw=2, label=f"average of {len(cs)} events")
+                ax.axvline(0, color="tab:red", lw=1, ls="--")
+                ax.axvspan(-tb / pd.Timedelta("1min"), ta / pd.Timedelta("1min"), color="tab:orange", alpha=0.08)
+                ax.set_ylabel(f"{key}\n[{per_signal[key]['unit']}]" if per_signal[key]["unit"] else key, fontsize=8)
+                ax.grid(alpha=0.3)
+                ax.legend(loc="upper left", fontsize=8)
+            axes[-1, 0].set_xlabel("minutes from the event (0 = event time; shaded = window, before it = baseline)",
+                                   fontsize=8)
+            axes[0, 0].set_title(f"{len(ts)} events aligned on their time", fontsize=9)
+            png = self._png(fig)
+        return result, [png]
+
+    # -- compare_periods -------------------------------------------------------------------
+    def _periods(self, periods):
+        out = []
+        if isinstance(periods, dict):
+            periods = [periods]
+        for i, p in enumerate(periods or []):
+            if isinstance(p, dict):
+                a, b, label = p.get("start"), p.get("end"), p.get("label")
+            elif isinstance(p, (list, tuple)) and len(p) >= 2:
+                a, b, label = p[0], p[1], (p[2] if len(p) > 2 else None)
+            elif isinstance(p, str) and " to " in p:
+                a, b = [x.strip() for x in p.split(" to ", 1)]
+                label = None
+            else:
+                raise ToolError(f"Period {i + 1} ({p!r}) needs a start and an end, e.g. "
+                                "{'label': 'last week', 'start': '*-14d', 'end': '*-7d'}.")
+            s, e = self._times(planner.shift_time(a), planner.shift_time(b) if b else None, "*-1d")
+            out.append((label or f"{_fmt_time(s)} to {_fmt_time(e)}", s, e))
+        if not 2 <= len(out) <= 8:
+            raise ToolError(f"compare_periods needs 2 to 8 periods, {len(out)} given.")
+        return out
+
+    def compare_periods(self, signals, periods, running_only=False, unit=None):
+        if isinstance(signals, str):
+            signals = [signals]
+        if not signals or len(signals) > 4:
+            raise ToolError("Give 1 to 4 signals.")
+        pers = self._periods(periods)
+        table = []
+        for text in signals:
+            rows = []
+            for label, s, e in pers:
+                line = self._stats_line(text, s, e)
+                self._convert(line, unit)
+                used = self._running_only(line, s, e) if running_only else None
+                v = line.series.dropna()
+                row = {"period": label, "from": _fmt_time(s), "to": _fmt_time(e),
+                       "average": _round(v.mean()) if len(v) else None,
+                       "minimum": _round(v.min()) if len(v) else None,
+                       "maximum": _round(v.max()) if len(v) else None,
+                       "std_dev": _round(v.std()) if len(v) > 1 else None}
+                if used:
+                    row["running_only"] = used
+                unit_txt = line.unit or ""
+                if "/h" in unit_txt.replace(" ", "") and len(line.series) > 1:
+                    hours = (e - s).total_seconds() / 3600
+                    row["total_over_period"] = _round(v.mean() * hours * (len(v) / max(len(line.series), 1)), 1)
+                rows.append(row)
+            first = rows[0]["average"]
+            for r in rows[1:]:
+                if r["average"] is not None and first is not None:
+                    r["change_vs_first"] = _round(r["average"] - first)
+                    r["percent_change_vs_first"] = _round(100 * (r["average"] - first) / abs(first), 1) if first else None
+            table.append({"signal": line.label, "unit": line.unit, "periods": rows})
+        result = {"compared": [p[0] for p in pers], "signals": table,
+                  "how_to_answer": "changes are against the first period"}
+
+        with plt.rc_context(self._style()):
+            fig, axes = plt.subplots(1, len(table), figsize=(max(4.5, 3.6 * len(table)), 3.4), squeeze=False)
+            for ax, sig in zip(axes[0], table):
+                labels = [r["period"] for r in sig["periods"]]
+                av = np.array([np.nan if r["average"] is None else r["average"] for r in sig["periods"]])
+                lo = np.array([np.nan if r["minimum"] is None else r["minimum"] for r in sig["periods"]])
+                hi = np.array([np.nan if r["maximum"] is None else r["maximum"] for r in sig["periods"]])
+                x = np.arange(len(labels))
+                ax.bar(x, av, width=0.6, alpha=0.85)
+                ax.errorbar(x, av, yerr=[av - lo, hi - av], fmt="none", ecolor="grey", capsize=4, lw=1)
+                ax.set_xticks(x, [l if len(l) < 18 else l[:16] + "…" for l in labels], fontsize=7, rotation=15)
+                ax.set_title(f"{sig['signal']} average (bars: min to max)", fontsize=8)
+                ax.set_ylabel(sig["unit"] or "value", fontsize=8)
+                ax.grid(alpha=0.3, axis="y")
+            png = self._png(fig)
+        return result, [png]
+
+    # -- distribution ----------------------------------------------------------------------
+    def distribution(self, signal, start=None, end=None, running_only=False, bins=30, unit=None):
+        s, e = self._times(start, end, "*-30d")
+        line = self._stats_line(signal, s, e)
+        self._convert(line, unit)
+        used = self._running_only(line, s, e) if running_only else None
+        v = line.series.dropna()
+        if len(v) < 10:
+            raise ToolError(f"Too little valid data for {line.label} in this period ({len(v)} points).")
+        qs = [1, 5, 10, 25, 50, 75, 90, 95, 99]
+        pct = {f"P{q}": _round(np.percentile(v, q)) for q in qs}
+        result = {"signal": line.label, "unit": line.unit, "period": f"{_fmt_time(s)} to {_fmt_time(e)}",
+                  "points": len(v), "average": _round(v.mean()), "std_dev": _round(v.std()),
+                  "minimum": _round(v.min()), "maximum": _round(v.max()), "percentiles": pct,
+                  "middle_90_percent": f"{pct['P5']} to {pct['P95']} {line.unit}",
+                  "skew": _round(float(((v - v.mean()) ** 3).mean() / (v.std() ** 3 or 1)), 2)}
+        if used:
+            result["running_only"] = used
+        a = line.attribute
+        if a is not None and a.normal_range and not a.states:
+            lo, hi = a.normal_range
+            result["normal_range"] = [lo, hi]
+            result["percent_within_normal_range"] = _round(100 * ((v >= lo) & (v <= hi)).mean(), 1)
+        bins = int(min(max(int(bins or 30), 5), 100))
+        counts, edges = np.histogram(v, bins=bins)
+        top = int(np.argmax(counts))
+        result["most_common_band"] = f"{_round(edges[top])} to {_round(edges[top + 1])} {line.unit} " \
+                                     f"({_round(100 * counts[top] / len(v), 1)}% of the time)"
+        with plt.rc_context(self._style()):
+            fig, ax = plt.subplots(figsize=(8, 3.2))
+            ax.hist(v.values, bins=edges, alpha=0.85)
+            if a is not None and a.normal_range and not a.states:
+                ax.axvspan(*a.normal_range, color="tab:green", alpha=0.08, label="normal range")
+            for q, ls in (("P5", ":"), ("P50", "-"), ("P95", ":")):
+                ax.axvline(pct[q], color="tab:red", ls=ls, lw=1, label=f"{q} {pct[q]}")
+            ax.set_xlabel(f"{line.label} [{line.unit}]" if line.unit else line.label, fontsize=8)
+            ax.set_ylabel("minutes" if (len(line.series) > 1 and line.series.index[1] - line.series.index[0]
+                                        == pd.Timedelta("1min")) else "points", fontsize=8)
+            ax.legend(fontsize=7)
+            ax.grid(alpha=0.3)
+            ax.set_title(f"Distribution {_fmt_time(s)} to {_fmt_time(e)}", fontsize=9)
+            png = self._png(fig)
+        return result, [png]
+
+    # -- change_points ---------------------------------------------------------------------
+    def change_points(self, signal, start=None, end=None, max_changes=4, running_only=False):
+        s, e = self._times(start, end, "*-30d")
+        step = pd.Timedelta(T._pick_interval(s, e, 1500))
+        line = self._line(signal, s, e, step)
+        used = self._running_only(line, s, e) if running_only else None
+        ser = line.series.dropna()
+        if len(ser) < 30:
+            raise ToolError(f"Too little valid data for {line.label} in this period to look for changes.")
+        k = int(min(max(int(max_changes or 4), 1), 8))
+        splits = binary_segmentation(ser.values, max_changes=k)
+        bounds = [0, *splits, len(ser)]
+        segs, changes = [], []
+        for i in range(len(bounds) - 1):
+            part = ser.iloc[bounds[i]:bounds[i + 1]]
+            segs.append({"from": _fmt_time(part.index[0]),
+                         "to": _fmt_time(ser.index[bounds[i + 1]] if bounds[i + 1] < len(ser) else e),
+                         "average": _round(part.mean()), "std_dev": _round(part.std())})
+        for i in range(1, len(segs)):
+            a, b = segs[i - 1]["average"], segs[i]["average"]
+            changes.append({"time": segs[i]["from"], "before": a, "after": b, "step": _round(b - a),
+                            "percent": _round(100 * (b - a) / abs(a), 1) if a else None})
+        result = {"signal": line.label, "unit": line.unit, "period": f"{_fmt_time(s)} to {_fmt_time(e)}",
+                  "data_step": _td_text(step), "changes_found": len(changes), "changes": changes, "segments": segs,
+                  "method": "binary segmentation of the averages; a change is kept only if it is much larger "
+                            "than the normal noise"}
+        if not changes:
+            result["note"] = "no clear level shift in this period"
+        if used:
+            result["running_only"] = used
+        with plt.rc_context(self._style()):
+            fig, ax = plt.subplots(figsize=(8, 3.2))
+            ax.plot(ser.index, ser.values, lw=0.8, alpha=0.7, label=f"{line.label} ({_td_text(step)})")
+            for i in range(len(bounds) - 1):
+                part = ser.iloc[bounds[i]:bounds[i + 1]]
+                ax.hlines(part.mean(), part.index[0], part.index[-1], colors="tab:red", lw=2)
+            for c in changes:
+                ax.axvline(pd.Timestamp(c["time"]).tz_localize(s.tz), color="tab:red", ls=":", lw=1)
+            ax.set_ylabel(line.unit or "value")
+            ax.grid(alpha=0.3)
+            ax.legend(loc="upper left", fontsize=8)
+            ax.set_title(f"{len(changes)} level change(s)", fontsize=9)
+            ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(mdates.AutoDateLocator()))
+            png = self._png(fig)
+        return result, [png]
+
+    # -- rank_signals ----------------------------------------------------------------------
+    RANK_STATS = ("average", "maximum", "minimum", "median", "std_dev", "range", "last", "total",
+                  "minutes_above_normal", "percent_time_above_normal")
+
+    def rank_signals(self, signals, start=None, end=None, statistic="average", running_only=False,
+                     lowest_first=False):
+        if isinstance(signals, str):
+            signals = [signals]
+        if not signals or len(signals) < 2:
+            raise ToolError("Give at least 2 signals to rank.")
+        if len(signals) > 12:
+            raise ToolError("At most 12 signals in one ranking.")
+        stat = str(statistic or "average").lower().replace(" ", "_")
+        stat = {"mean": "average", "avg": "average", "max": "maximum", "min": "minimum", "std": "std_dev",
+                "sum": "total", "peak": "maximum"}.get(stat, stat)
+        if stat not in self.RANK_STATS:
+            raise ToolError(f"statistic must be one of {list(self.RANK_STATS)}.")
+        s, e = self._times(start, end, "*-1d")
+        rows, units = [], set()
+        for text in signals:
+            line = self._stats_line(text, s, e)
+            used = self._running_only(line, s, e) if running_only else None
+            v = line.series.dropna()
+            if v.empty:
+                rows.append({"signal": line.label, "value": None, "note": "no good data"})
+                continue
+            a = line.attribute
+            if stat in ("minutes_above_normal", "percent_time_above_normal"):
+                if a is None or not a.normal_range:
+                    raise ToolError(f"{line.label} has no normal range, so {stat} cannot be ranked.")
+                hit = v > a.normal_range[1]
+                val = hit.sum() * self._step_minutes(v) if stat.startswith("minutes") else 100 * hit.mean()
+            elif stat == "total":
+                if "/h" not in (line.unit or "").replace(" ", ""):
+                    raise ToolError(f"total needs a rate per hour; {line.label} is in {line.unit}.")
+                val = v.mean() * (e - s).total_seconds() / 3600
+            else:
+                val = {"average": v.mean(), "maximum": v.max(), "minimum": v.min(), "median": v.median(),
+                       "std_dev": v.std(), "range": v.max() - v.min(), "last": v.iloc[-1]}[stat]
+            units.add(line.unit)
+            row = {"signal": line.label, "value": _round(val), "unit": line.unit}
+            if used:
+                row["running_only"] = used
+            rows.append(row)
+        ranked = sorted([r for r in rows if r["value"] is not None], key=lambda r: r["value"],
+                        reverse=not lowest_first)
+        for i, r in enumerate(ranked):
+            r["rank"] = i + 1
+        result = {"statistic": stat, "period": f"{_fmt_time(s)} to {_fmt_time(e)}",
+                  "order": "lowest first" if lowest_first else "highest first", "ranking": ranked}
+        missing = [r for r in rows if r["value"] is None]
+        if missing:
+            result["no_data"] = [r["signal"] for r in missing]
+        if len(units) > 1 and stat not in ("minutes_above_normal", "percent_time_above_normal"):
+            result["warning"] = f"the signals have different units {sorted(u or '-' for u in units)}, so the ranking " \
+                                "compares unlike things"
+        with plt.rc_context(self._style()):
+            fig, ax = plt.subplots(figsize=(8, 0.4 * len(ranked) + 1.2))
+            ax.barh([r["signal"] for r in ranked][::-1], [r["value"] for r in ranked][::-1], alpha=0.85)
+            ax.set_xlabel(f"{stat} ({', '.join(u or '-' for u in units)})", fontsize=8)
+            ax.tick_params(axis="y", labelsize=8)
+            ax.grid(alpha=0.3, axis="x")
+            ax.set_title(f"{stat}, {_fmt_time(s)} to {_fmt_time(e)}", fontsize=9)
+            png = self._png(fig)
+        return result, [png]
+
+    # -- compute -----------------------------------------------------------------------------
+    def compute(self, expression, label=None, unit=None, _values=None, _shown=None):
+        try:
+            value = planner.calculate(expression, _values or {})
+        except planner.PlanError as exc:
+            raise ToolError(str(exc))
+        out = {"label": label or "result", "expression": _shown or expression, "value": _sig(value, 6)}
+        if _values:
+            out["with_values"] = _with_values(expression, _values)
+        if unit:
+            out["unit"] = unit
+        return out, []
+
+
+def _with_values(expression, values):
+    text = str(expression)
+    for name in sorted(values, key=len, reverse=True):
+        v = values[name]
+        shown = (f"[{', '.join(str(x) for x in v[:8])}{', ...' if len(v) > 8 else ''}]" if isinstance(v, list)
+                 else str(v))
+        text = text.replace(name, shown)
+    return text
+
+
+# --- schemas --------------------------------------------------------------------------------
+TIME_HELP = T.TIME_HELP + " Or a reference to an earlier step's time, e.g. '$s1.last_event.stopped_at - 2h'."
+SIGNAL_HELP = T.SIGNAL_HELP
+
+ADVANCED_SCHEMAS = [
+    {"type": "function", "function": {
+        "name": "find_excursions",
+        "description": "Find every episode when a signal (or formula) was above or below a limit: start, end, "
+                       "duration, peak. With no above/below it uses the normal range from the plant model; "
+                       "limit='trip' uses the trip limit. Its events can feed event_window.",
+        "parameters": {"type": "object", "properties": {
+            "signal": {"type": "string", "description": SIGNAL_HELP},
+            "start": {"type": "string", "description": "Start time. " + TIME_HELP},
+            "end": {"type": "string", "description": "End time, default '*'. " + TIME_HELP},
+            "above": {"type": "number", "description": "Episodes above this value."},
+            "below": {"type": "number", "description": "Episodes below this value."},
+            "limit": {"type": "string", "enum": ["normal", "trip"],
+                      "description": "Use the plant model's limit instead of a number."},
+            "min_minutes": {"type": "number", "description": "Ignore episodes shorter than this, default 1."},
+            "running_only": {"type": "boolean", "description": "true = only while the equipment ran."},
+        }, "required": ["signal", "start"]}}},
+    {"type": "function", "function": {
+        "name": "event_window",
+        "description": "Look at signals around many event times at once: for each event the average, min, max "
+                       "in a window before/after it, compared with the window just before (baseline), plus a "
+                       "summary over all events and a chart of every event aligned on its time. Use for 'what "
+                       "happened to X before each trip', 'does Y rise before the stops'. times can be '$s1.events'.",
+        "parameters": {"type": "object", "properties": {
+            "signals": {"type": "array", "items": {"type": "string"}, "description": "1 to 4 signals. " + SIGNAL_HELP},
+            "times": {"type": "array", "items": {"type": "string"},
+                      "description": "Event times, or a reference to an earlier step's events such as '$s1.events'."},
+            "before": {"type": "string", "description": "Window before each event, e.g. '30min', '2h'. Default '1h'."},
+            "after": {"type": "string", "description": "Window after each event, default '0min'."},
+            "unit": {"type": "string", "description": T.UNIT_HELP},
+        }, "required": ["signals", "times"]}}},
+    {"type": "function", "function": {
+        "name": "compare_periods",
+        "description": "Compare the same signals over 2 to 8 periods (this week vs last week, before vs after a "
+                       "change, each month): average, min, max, std dev per period and the change from the first "
+                       "period, with a bar chart.",
+        "parameters": {"type": "object", "properties": {
+            "signals": {"type": "array", "items": {"type": "string"}, "description": "1 to 4 signals. " + SIGNAL_HELP},
+            "periods": {"type": "array", "items": {"type": "object", "properties": {
+                "label": {"type": "string"}, "start": {"type": "string"}, "end": {"type": "string"}},
+                "required": ["start", "end"]},
+                "description": "e.g. [{'label': 'last week', 'start': '*-14d', 'end': '*-7d'}, {'label': 'this week', "
+                               "'start': '*-7d', 'end': '*'}]. " + TIME_HELP},
+            "running_only": {"type": "boolean", "description": "true = only while the equipment ran."},
+            "unit": {"type": "string", "description": T.UNIT_HELP},
+        }, "required": ["signals", "periods"]}}},
+    {"type": "function", "function": {
+        "name": "distribution",
+        "description": "Percentiles (P1 to P99), spread, the most common band and a histogram of one signal. "
+                       "Use for 'typical range', 'distribution', 'percentile', 'how spread out'.",
+        "parameters": {"type": "object", "properties": {
+            "signal": {"type": "string", "description": SIGNAL_HELP},
+            "start": {"type": "string", "description": "Start time. " + TIME_HELP},
+            "end": {"type": "string", "description": "End time, default '*'. " + TIME_HELP},
+            "running_only": {"type": "boolean", "description": "true = only while the equipment ran."},
+            "bins": {"type": "integer", "description": "Histogram bars, default 30."},
+            "unit": {"type": "string", "description": T.UNIT_HELP},
+        }, "required": ["signal", "start"]}}},
+    {"type": "function", "function": {
+        "name": "change_points",
+        "description": "Find when a signal's level shifted (step changes) and by how much, with the average of "
+                       "each segment. Use for 'when did X change', 'did it step up', 'level shift'.",
+        "parameters": {"type": "object", "properties": {
+            "signal": {"type": "string", "description": SIGNAL_HELP},
+            "start": {"type": "string", "description": "Start time. " + TIME_HELP},
+            "end": {"type": "string", "description": "End time, default '*'. " + TIME_HELP},
+            "max_changes": {"type": "integer", "description": "Most changes to report, default 4."},
+            "running_only": {"type": "boolean", "description": "true = only while the equipment ran."},
+        }, "required": ["signal", "start"]}}},
+    {"type": "function", "function": {
+        "name": "rank_signals",
+        "description": "Rank 2 to 12 signals by one statistic over a period (which compactor drew the most amps, "
+                       "which had the most time above normal), with a bar chart.",
+        "parameters": {"type": "object", "properties": {
+            "signals": {"type": "array", "items": {"type": "string"}, "description": SIGNAL_HELP},
+            "start": {"type": "string", "description": "Start time. " + TIME_HELP},
+            "end": {"type": "string", "description": "End time, default '*'. " + TIME_HELP},
+            "statistic": {"type": "string", "enum": list(ChainToolbox.RANK_STATS)},
+            "running_only": {"type": "boolean"},
+            "lowest_first": {"type": "boolean", "description": "true = rank from the lowest value."},
+        }, "required": ["signals", "start"]}}},
+    {"type": "function", "function": {
+        "name": "compute",
+        "description": "Exact arithmetic on numbers from earlier steps, so you never calculate in your head: "
+                       "e.g. '($s2.average - $s1.average) / $s1.average * 100', 'mean($s1.events[*].minutes)', "
+                       "'$s1.count / 30'. Functions: mean, sum, min, max, median, std, count, abs, round, sqrt, log.",
+        "parameters": {"type": "object", "properties": {
+            "expression": {"type": "string", "description": "Arithmetic with $step.field references and numbers."},
+            "label": {"type": "string", "description": "What the number is, e.g. 'percent change in average amps'."},
+            "unit": {"type": "string", "description": "Unit of the result, if any."},
+        }, "required": ["expression"]}}},
+]
+
+PLAN_SCHEMA = {"type": "function", "function": {
+    "name": "run_plan",
+    "description": "Run several blocks in order in one go, where later steps use earlier results through "
+                   "references like '$stops.events' or '$a.average'. Every step is checked before anything runs. "
+                   "Use for questions that need 2 or more connected steps.",
+    "parameters": {"type": "object", "properties": {
+        "goal": {"type": "string", "description": "One sentence: what the plan answers."},
+        "steps": {"type": "array", "description": "The steps in order.", "items": {
+            "type": "object", "properties": {
+                "id": {"type": "string", "description": "Short unique name, e.g. 'trips' or 's1'."},
+                "block": {"type": "string", "description": "A block (tool) name, e.g. 'find_stops'."},
+                "args": {"type": "object", "description": "The block's arguments; values may be references."}},
+            "required": ["id", "block", "args"]}},
+    }, "required": ["steps"]}}}
+
+ALL_SCHEMAS = T.TOOL_SCHEMAS + ADVANCED_SCHEMAS

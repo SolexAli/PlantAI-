@@ -19,13 +19,14 @@ class OllamaLLM:
     """Local model served by Ollama (https://ollama.com). Uses only the standard library."""
 
     def __init__(self, model="qwen3:8b", url="http://localhost:11434", temperature=0.2,
-                 think=False, num_ctx=8192, timeout=300):
+                 think="auto", num_ctx=32768, timeout=900, num_predict=-1):
         self.model = model
         self.url = url.rstrip("/")
         self.temperature = temperature
-        self.think = think
-        self.num_ctx = num_ctx
+        self.think = think          # True, False, or "auto": the agent turns it on for complex questions
+        self.num_ctx = int(num_ctx)  # Qwen3 8B's native context is 32768 tokens
         self.timeout = timeout
+        self.num_predict = num_predict   # -1 = no cap: the model may think until the context is full
 
     def _post(self, path, body):
         req = urllib.request.Request(self.url + path, data=json.dumps(body).encode("utf-8"),
@@ -56,18 +57,27 @@ class OllamaLLM:
         """Load the model into memory now (an empty request makes Ollama load it)."""
         self._post("/api/generate", {"model": self.model, "keep_alive": "30m", "options": {"num_ctx": self.num_ctx}})
 
-    def chat(self, messages, tools=None):
+    def thinks(self, wanted):
+        """Whether a request thinks: the config wins when it is true/false, 'auto' follows the agent."""
+        if isinstance(self.think, bool):
+            return self.think
+        return bool(wanted)
+
+    def chat(self, messages, tools=None, think=None):
+        """think: True/False for this request (used when the config says 'auto')."""
+        thinking = self.thinks(think)
         body = {
             "model": self.model,
             "messages": messages,
             "stream": False,
-            "think": self.think,
+            "think": thinking,
             "keep_alive": "30m",
-            "options": {"temperature": self.temperature, "num_ctx": self.num_ctx},
+            "options": {"temperature": self.temperature, "num_ctx": self.num_ctx, "num_predict": self.num_predict},
         }
         if tools:
             body["tools"] = tools
-        msg = self._post("/api/chat", body).get("message", {})
+        reply = self._post("/api/chat", body)
+        msg = reply.get("message", {})
         calls = []
         for c in msg.get("tool_calls") or []:
             fn = c.get("function", {})
@@ -78,13 +88,17 @@ class OllamaLLM:
                 except json.JSONDecodeError:
                     args = {"_unparsed": args}
             calls.append({"name": fn.get("name"), "arguments": args})
-        return {"content": (msg.get("content") or "").strip(), "tool_calls": calls}
+        return {"content": (msg.get("content") or "").strip(), "tool_calls": calls,
+                "thinking": (msg.get("thinking") or "").strip(), "think": thinking,
+                "tokens": {"prompt": reply.get("prompt_eval_count"), "output": reply.get("eval_count"),
+                           "seconds": round((reply.get("total_duration") or 0) / 1e9, 1)}}
 
 
 def make_llm(cfg):
     kind = cfg.get("provider", "ollama").lower()
     if kind == "ollama":
         return OllamaLLM(model=cfg.get("model", "qwen3:8b"), url=cfg.get("url", "http://localhost:11434"),
-                         temperature=cfg.get("temperature", 0.2), think=cfg.get("think", False),
-                         num_ctx=cfg.get("num_ctx", 8192))
+                         temperature=cfg.get("temperature", 0.2), think=cfg.get("think", "auto"),
+                         num_ctx=cfg.get("num_ctx", 32768), timeout=cfg.get("timeout", 900),
+                         num_predict=cfg.get("num_predict", -1))
     raise ValueError(f"Unknown LLM provider {kind!r}")

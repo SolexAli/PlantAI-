@@ -12,8 +12,14 @@ llm:
   model: qwen3:8b            # any Ollama model with tool calling, e.g. llama3.1:8b, qwen3:14b
   url: http://localhost:11434
   temperature: 0.2
-  think: false               # true = Qwen3 reasons before answering (slower, sometimes better)
-  num_ctx: 8192
+  think: auto                # auto = think on complex questions only; true = always; false = never
+  num_ctx: 32768             # Qwen3 8B's native context. 24576 fits an 8 GB GPU better (see README)
+  num_predict: -1            # -1 = no cap: the model may think until the context is full
+  timeout: 900               # seconds to wait for one model reply (thinking can take minutes)
+
+agent:
+  mode: auto                 # auto = quick path for simple questions, chained steps + thinking for complex
+                             # ones; or force 'simple' or 'complex' for every question
 
 web:
   host: 127.0.0.1            # only this PC can open the chat

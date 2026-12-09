@@ -232,11 +232,20 @@ async function ask() {
     if (out.trace.length) {
       const row = document.createElement("div"); row.className = "meta-row";
       const chip = document.createElement("button"); chip.className = "chip";
-      chip.textContent = `${out.trace.length} step${out.trace.length > 1 ? "s" : ""} · ${out.seconds} s`;
+      const deep = out.mode === "complex" ? " · in depth" : "";
+      chip.textContent = `${out.trace.length} step${out.trace.length > 1 ? "s" : ""}${deep} · ${out.seconds} s`;
       const plan = document.createElement("div"); plan.className = "plan";
+      for (const th of (out.thinking || [])) {
+        const d = document.createElement("details");
+        d.innerHTML = `<summary>Thinking (round ${th.round + 1})</summary><pre style="white-space:pre-wrap;margin:4px 0 8px;opacity:.8"></pre>`;
+        d.querySelector("pre").textContent = th.text;
+        plan.appendChild(d);
+      }
       for (const s of out.trace) {
         const d = document.createElement("div"); if (!s.ok) d.className = "bad";
-        d.textContent = `${s.ok ? "✓" : "✗"} ${s.tool}(${JSON.stringify(s.arguments)})${s.ok ? "" : "\n   " + s.error}`;
+        const from = s.inputs_from && s.inputs_from.length ? `  ← ${s.inputs_from.join(", ")}` : "";
+        const id = s.id ? `${s.id}: ` : "";
+        d.textContent = `${s.ok ? "✓" : "✗"} ${id}${s.tool}(${JSON.stringify(s.arguments)})${from}${s.ok ? "" : "\n   " + s.error}`;
         plan.appendChild(d);
       }
       chip.onclick = () => plan.classList.toggle("open");

@@ -122,6 +122,65 @@ Names like "comp 1 amps" or "product tph" are resolved in `plant.py` from the
 nicknames and attributes in the plant file, so nothing plant-specific is in the
 code. Times use PI syntax (`*`, `*-7d`) or dates.
 
+## Multi-step questions: chained blocks and thinking
+
+Each question first goes through a small router (`planner.route`):
+
+- **Simple** questions ("average product tph last week") take the quick path: the 7 blocks above,
+  no thinking, up to 6 rounds. This is the path the stress tests check.
+- **Complex** questions ("what did compactor 2 amps do in the hour before each of its trips",
+  "compare this week vs last week", "when was X above 120 A", "which compactor ran hottest",
+  long or multi-part questions) get Qwen3 thinking switched on, up to 12 rounds, and six more
+  blocks plus `run_plan` and `compute`. If the quick path runs out of rounds, the question is
+  asked again in depth automatically. `agent.mode` in `config.yaml` can force either mode.
+
+Chaining: every block result gets a step id (`s1`, `s2`, ...). A later call can use an earlier
+result as an argument, so times and numbers flow from block to block in Python instead of being
+copied by the model:
+
+```
+$s1.events                         the full list (also the events not shown to the model)
+$s1.last_event.stopped_at - 2h     a time 2 hours before the last stop
+$s2.average, $s1.events[*].minutes one value, or one field of every item
+```
+
+`run_plan` sends several connected steps at once; every step is checked (known block, required
+arguments, references only to earlier steps) before anything runs, and a failing step stops the
+plan with the error sent back so the model can fix it and send the rest. `compute` does exact
+arithmetic on earlier results (`($b.average - $a.average) / $a.average * 100`, `mean($s1.events[*].minutes)`)
+with a whitelist parser, so the model never calculates in its head. Long results are shortened
+for the model (first and last items of long lists) while the full data stays referenceable.
+
+| Block (complex mode) | What it does |
+|---|---|
+| `find_excursions(signal, start, end, above, below, limit)` | Every episode above/below a limit (or outside the normal range, or above the trip limit): start, end, duration, peak |
+| `event_window(signals, times, before, after)` | Signals in a window around many events (e.g. `$s1.events`), each against the same-length baseline just before, a summary over all events and a chart of every event aligned on its time |
+| `compare_periods(signals, periods)` | 2 to 8 periods side by side, change and % change from the first |
+| `distribution(signal, start, end)` | P1 to P99, spread, most common band, histogram |
+| `change_points(signal, start, end, max_changes)` | Level shifts (binary segmentation with a strict noise penalty) and each segment's average |
+| `rank_signals(signals, start, end, statistic)` | 2 to 12 signals ranked by average, max, total, time above normal ... |
+| `compute(expression)` | Arithmetic on earlier results |
+| `run_plan(goal, steps)` | Several of the above in order, checked first |
+
+Every answer returns a full record for the Artifact report: `trace` (one entry per block in the
+order it ran: `id`, `tool`, `arguments`, `resolved_arguments`, `used_arguments`, `inputs_from`,
+`plan`, `round`, `ok`, `error`, `result`, `charts`), plus `mode`, `thinking` (per round),
+`tokens` and `plans`.
+
+**Context and memory.** `num_ctx` defaults to 32768, Qwen3 8B's native context, and thinking has
+no cap (`num_predict: -1`). The prompt is kept inside the context: older questions' tool results
+are shortened first, then the oldest questions are dropped, leaving room to think. On an 8 GB GPU
+the 32k KV cache does not fit next to the model in full precision, so part of it spills to the CPU
+and complex answers get slower. To keep it all on the GPU, set these for Ollama (then quit and
+restart Ollama from the tray):
+
+```powershell
+setx OLLAMA_FLASH_ATTENTION 1
+setx OLLAMA_KV_CACHE_TYPE q8_0
+```
+
+or lower `num_ctx` to 24576 in `config.local.yaml`.
+
 ## Files
 
 | File | Purpose |
@@ -131,15 +190,19 @@ code. Times use PI syntax (`*`, `*-7d`) or dates.
 | `agent.py` | The chat loop: system prompt, schema checks on every tool call, errors fed back to the model |
 | `plant.py` | Loads, checks and saves the plant model (semantic layer) and resolves names to tags |
 | `tools.py` | The function blocks (data, charts) and their JSON schemas |
+| `advanced.py` | The chainable blocks for complex questions and the `run_plan` schema |
+| `planner.py` | References between steps, plan checks, `compute`, shortening results, the simple/complex router |
 | `analysis.py` | The maths the blocks use: formulas, smoothing, correlation, regression, curve fits |
 | `app.py`, `static/index.html` | Local web server, the desktop window (pywebview) and the app shell: the sidebar that switches modes |
 | `static/chat.html` | The chat mode |
 | `static/builder.html` | The Plant builder mode: templates, the asset canvas with links, tags and nicknames |
 | `PlantChat.cmd`, `PlantModel.cmd` | Double-click launchers (starting in Chat or in Plant builder), without a console window |
+| `test_chaining.py` | Tests for references, plans, compute, the router, the new blocks and the context limit |
 | `test_plantchat.py` | Tests without the LLM: name resolution, the model file (old format, checks, save), trips vs the planted ground truth, the loop with a fake model |
 
 ## Trying another model
 
 Any Ollama model with tool calling works: change `llm.model` in `config.yaml`
 (for example `llama3.1:8b`, or `qwen3:14b` which needs partial CPU offload on 8 GB).
-Set `think: true` to let Qwen3 reason first: slower, sometimes better on vague questions.
+`think: auto` (the default) lets Qwen3 reason on complex questions only; `true` makes it think on
+every question (slower), `false` never.
