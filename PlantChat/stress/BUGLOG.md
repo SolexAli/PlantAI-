@@ -62,3 +62,23 @@ bug number).
 | B51 | r4_12 | asked in °F, answered in °C | current_status had no unit option | `current_status(unit=…)` adds value_in_<unit> |
 | B52 | r2_07, r4_09 (round 4) | "50.09 t/h, slightly below the normal range of 45–56" and "66.09%, above the normal range of 55–70" | the model compares numbers with ranges badly | statistics say in words whether the average, maximum and minimum are within, above or below the normal range |
 | B53 | r4_11 | "how long was the elevator running in 2025": took the longest stop as all downtime, 8716.3 h (truth 8602.6 h; B12 flagged it) | unit='hour' failed with no hint; no total downtime | the unit error points to running_only (hours running); find_stops gives total_stopped_time |
+| B54 | r5_12 | "compactor 1 amps in mA": answered in A | `_convert` skipped any unit that contained the signal's unit ('a' is in 'ma') | the substring rule is gone; mA converts |
+| B55 | r2_21 | "power draw of compactor 1 in kW": gave amps and called them power | current_status ignored units it could not convert | current_status refuses a unit none of the asset's signals can be given in, and says kW needs voltage and power factor |
+| B56 | r2_22 | invented a "total over the period" for amps, % and mm | nothing said that a non-rate signal has no total | statistics say "none: X is not a rate … do not give a total" for non-rate units |
+| B57 | r5_04 | stopped time asked in hours, given in days | total_stopped_time only in the _duration style | total_stopped_time also gives hours and minutes |
+| B58 | r5_12 | (same cause as B54) | | |
+| B59 | r5_07 | "best day last week": picked 11-30 at 60.27 (truth 11-29, 51.17) | the model scanned the rows itself and misread them | interval tables carry highest_average and lowest_average |
+| B60 | r5_13 | two months compared: the guard only knew the first one and blocked October 2025; the model then invented 46.84 (truth 48.40) | the month check read only one month name | every named month or year is accepted, one call per period; a call that spans both is refused |
+| B61 | r5_14 | "Saturdays in 2026": all days used, 49.57 (truth 50.47) | the weekday check only knew singular names and weekends | plural weekday names (Saturdays, every Saturday) need days= with exactly those days |
+| B62 | r5_10 | "change the normal range": no "I can't" | the cannot-list missed range/threshold | range and threshold added |
+| B63 | r2_10 | "trip limit not accessible" | current_status rows had no trip limit | rows include trip_limit |
+| B64 | r6_07 | "screen load at 25:00": quietly used 23:00 | impossible clock times were not checked | an hour over 23 or minute over 59 in the question is refused; ask the user |
+| B65 | r6_10 | "how many days averaged below 45 t/h": said 2 (truth 0) | the model counted rows itself, with the wrong threshold direction | with interval and above/below, statistics count the intervals whose average is above/below X |
+| B66 | r5_07 (again) | best day still taken from the single-minute maximum | the model ignored highest_average | how_to_answer says to use highest_average/lowest_average, not the maximum |
+| B67 | r4_04 | "how close did it get last week": said max 125 A from current status (truth 157.08) | the recent-period check counted current_status as covering the period | current_status no longer satisfies the recent-period check |
+| B68 | r1_32 | answer had a "[value]%" placeholder; never looked at the overs belt | no check for placeholders; the unit error gave no lead | placeholders trigger one re-ask; the unit error lists the signals measured in that unit |
+| B69 | r1_36 | "divided by 0": silently plotted the plain signal | nothing caught it | the answer says division by zero is undefined |
+| B70 | r1_11 | "157.08 A, which is within the normal range of 90-125 A" | the model compares numbers with ranges badly | answers that call a value outside a range "within" it get one re-ask |
+| B71 | r6_12 | "since the last trip": passed "compactor 1 trip" as a time, then asked the user | the time error gave no lead | the error says to call find_stops first and use its restart time |
+
+Round 6 (121 questions): 7 new problems; fixed above. Left as known limits: yes/no premises are sometimes answered "Yes" with numbers that say no (r5_09), and a tie can be called "more often" (r6_05).

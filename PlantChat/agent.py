@@ -13,7 +13,7 @@ import time
 import pandas as pd
 
 import planner
-from tools import TOOL_SCHEMAS, ToolError
+from tools import TOOL_SCHEMAS, ToolError, _day_filter
 
 MAX_ROUNDS = 6
 COMPLEX_ROUNDS = 12        # complex questions may chain more steps
@@ -200,15 +200,36 @@ _WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
 _MONTH_NAMES = ["january", "february", "march", "april", "may", "june", "july", "august", "september",
                 "october", "november", "december"]
 _NARROWER = r"week|\bday|\d{1,2}(?:st|nd|rd|th)\b|first|half|shift|hour|between|from|since|until|quarter|q[1-4]\b|\d{4}-\d{2}"
+_PLACEHOLDER = re.compile(r"\[(?:value|number|x|n|amount|time|date)\]|\{(?:value|number)\}|<value>|\bXX+\b", re.I)
+_NUM = r"(-?\d[\d,]*(?:\.\d+)?)"
+_IN_RANGE = re.compile(_NUM + r"[^.\d]*?\bwithin (?:the |its )?normal range (?:of )?" + _NUM + r"\s*\S*\s*(?:-|–|to)\s*" + _NUM,
+                       re.I)
+
+
+def range_mistakes(answer):
+    """'157.08 A, which is within the normal range of 90-125 A' -> ['157.08 is not within 90-125']."""
+    out = []
+    for v, lo, hi in _IN_RANGE.findall(answer):
+        try:
+            v, lo, hi = (float(x.replace(",", "")) for x in (v, lo, hi))
+        except ValueError:
+            continue
+        if not lo <= v <= hi:
+            out.append(f"{v:g} is not within {lo:g}-{hi:g}")
+    return out
+
+
 _RECENT = re.compile(r"\b(?:last|past)\s+(?:\d+\s+)?(?:days?|weeks?|hours?)\b|\bthis week\b|\bso far\b", re.I)
 # things the app cannot do: (pattern in the question, what to say)
 _CANNOT = [
     (r"\b(?:e-?mail|send|text|message|notify|whatsapp|teams)\b", "send emails or messages"),
-    (r"\b(?:set|change|adjust|increase|decrease|raise|lower|reset)\b[^.?]*\b(?:limit|setpoint|set point|speed|alarm)",
+    (r"\b(?:set|change|adjust|increase|decrease|raise|lower|reset)\b[^.?]*\b(?:limit|setpoint|set point|speed|alarm|range|threshold)",
      "change limits, setpoints or alarms"),
     (r"^\W*(?:please\s+)?(?:start|stop|restart|shut down|turn on|turn off|open|close)\b", "control equipment"),
     (r"\b(?:predict|forecast|will be|next week|next month|tomorrow)\b", "forecast future values"),
     (r"\b(?:save|export|download|print)\b", "save or export files"),
+    (r"divided\s+by\s+(?:0|zero)\b|/\s*0(?![.\d])|\bdivide\b[^.?]*\bby\s+(?:0|zero)\b",
+     "divide by zero (the result is undefined, so this shows the signal without it)"),
 ]
 
 
@@ -220,6 +241,9 @@ def _invalid_dates(text):
             pd.Timestamp(year=int(y), month=int(mo), day=int(d))
         except ValueError:
             out.append(f"{y}-{mo}-{d}")
+    for h, mi in re.findall(r"(?<![\d:])(\d{1,2}):(\d{2})(?![\d:])", text):
+        if int(h) > 23 or int(mi) > 59:
+            out.append(f"{h}:{mi}")
     pat = "|".join(_MONTH_NAMES)
     found = [(m, d, y) for m, d, y in re.findall(rf"\b({pat})\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(\d{{4}})\b", text, re.I)]
     found += [(m, d, y) for d, m, y in re.findall(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({pat}),?\s+(\d{{4}})\b", text, re.I)]
@@ -410,7 +434,7 @@ class Agent:
         finally:
             self.tb.notes = []
         for bad in _invalid_dates(question):
-            raise ToolError(f"The user's date {bad!r} does not exist. Do not use a nearby date: ask the user which "
+            raise ToolError(f"The user's date or time {bad!r} does not exist. Do not use a nearby date: ask the user which "
                             "date they mean.")
         today = self.tb.src.now().normalize()
         if re.search(r"\byesterday\b", q):
@@ -421,8 +445,19 @@ class Agent:
         if re.search(r"week-?ends?|week-?days?", q) and name in ("statistics", "trend") and not args.get("days"):
             raise ToolError("The user asked about weekends or weekdays only. Call statistics with "
                             "days='weekends' (or 'weekdays'); trend cannot filter days.")
+        plural = [d for d in _WEEKDAYS if re.search(rf"\b{d}s\b|\b(?:every|each|all|on)\s+{d}\b", q)]
+        if plural and name in ("statistics", "trend"):
+            want_days = {_WEEKDAYS.index(d) for d in plural}
+            try:
+                got = set(_day_filter(args["days"])) if args.get("days") else set()
+            except ToolError:
+                got = set()
+            if name == "trend" or got != want_days:
+                raise ToolError(f"The user asked about {', '.join(d.title() + 's' for d in plural)} only. Call "
+                                f"statistics with days='{','.join(d[:3] for d in plural)}' over the whole period "
+                                "the user named; trend cannot filter days.")
         days = [d for d in _WEEKDAYS if re.search(rf"\b{d}\b", q)]
-        if days and not re.search(r"\d{4}-\d{2}-\d{2}", q):
+        if days and not plural and not re.search(r"\d{4}-\d{2}-\d{2}", q):
             today = self.tb.src.now().normalize()
             want = {d: today - pd.Timedelta(days=next(i for i in range(1, 8)
                                                        if (today - pd.Timedelta(days=i)).strftime("%A").lower() == d))
@@ -449,21 +484,40 @@ class Agent:
         elif re.search(r"\blast year\b", q):
             a = pd.Timestamp(f"{hi.year - 1}-01-01", tz=s.tz)
             want = (a, a + pd.DateOffset(years=1), f"last year ({hi.year - 1})")
-        m = None if want else re.search(r"\b(" + "|".join(_MONTH_NAMES) + r")\s+((?:19|20)\d\d)\b", q)
-        if m:
-            a = pd.Timestamp(f"{m.group(2)}-{_MONTH_NAMES.index(m.group(1)) + 1:02d}-01", tz=s.tz)
-            want = (a, a + pd.DateOffset(months=1), f"{m.group(1).title()} {m.group(2)}")
-        elif not want:
-            y = re.search(r"\b(?:in|during|for|of|over|throughout)\s+((?:19|20)\d\d)\b", q)
-            if y and not re.search("|".join(_MONTH_NAMES), q):
-                a = pd.Timestamp(f"{y.group(1)}-01-01", tz=s.tz)
-                want = (a, a + pd.DateOffset(years=1), y.group(1))
         if want:
-            a, b, label = want
-            a, b = max(a, lo) if lo is not None else a, min(b, hi)
-            if a < b and (s != a or e != b):
-                raise ToolError(f"The user asked about all of {label}, but this call covers {s:%Y-%m-%d %H:%M} to "
-                                f"{e:%Y-%m-%d %H:%M}. Use start '{a:%Y-%m-%d}' and end '{(b - pd.Timedelta('1min')):%Y-%m-%d}'.")
+            return self._must_match([want], s, e)
+        return self._check_months(args, question, s, e)
+
+    def _check_months(self, args, question, s, e):
+        """A call for a named month or year must cover exactly one of the months/years the user named."""
+        q = question.lower()
+        if re.search(_NARROWER, q):
+            return
+        wants = []
+        for m in re.finditer(r"\b(" + "|".join(_MONTH_NAMES) + r")\s+((?:19|20)\d\d)\b", q):
+            a = pd.Timestamp(f"{m.group(2)}-{_MONTH_NAMES.index(m.group(1)) + 1:02d}-01", tz=s.tz)
+            wants.append((a, a + pd.DateOffset(months=1), f"{m.group(1).title()} {m.group(2)}"))
+        if not wants and not re.search("|".join(_MONTH_NAMES), q):
+            years = re.findall(r"\b(?:in|during|for|of|over|throughout|and|vs|versus|with)\s+((?:19|20)\d\d)\b", q)
+            for y in dict.fromkeys(years):
+                a = pd.Timestamp(f"{y}-01-01", tz=s.tz)
+                wants.append((a, a + pd.DateOffset(years=1), y))
+        if wants:
+            self._must_match(wants, s, e)
+
+    def _must_match(self, wants, s, e):
+        lo, hi = getattr(self.tb.src, "data_start", None), self.tb.src.now()
+        fixed = []
+        for a, b, label in wants:
+            a, b = (max(a, lo) if lo is not None else a), min(b, hi)
+            if a >= b or (s == a and e == b):
+                return
+            fixed.append((a, b, label))
+        a, b, label = fixed[0]
+        others = "; ".join(f"{lb}: start '{x:%Y-%m-%d}', end '{(y - pd.Timedelta('1min')):%Y-%m-%d}'"
+                           for x, y, lb in fixed)
+        raise ToolError(f"The user asked about all of {' and '.join(f[2] for f in fixed)}, but this call covers "
+                        f"{s:%Y-%m-%d %H:%M} to {e:%Y-%m-%d %H:%M}. Use one call per period ({others}).")
 
     # -- running block calls ------------------------------------------------------------------
     def _new_id(self):
@@ -660,14 +714,25 @@ class Agent:
                         "Call the tool now, then answer the user's question in full.")})
                     continue
                 now_txt = self.tb.src.now().strftime("%Y-%m-%d %H:%M")
+                ran_period = [m["content"] for m in self.messages[1:] if m.get("role") == "tool"
+                              and m.get("tool_name") != "current_status" and not m["content"].startswith('{"error"')]
                 if (ran and not recent_checked and round_no < rounds and _RECENT.search(question)
-                        and not any(now_txt in r for r in ran)):
+                        and not any(now_txt in r for r in ran_period)):
                     recent_checked = True   # "last 7 days" must include a period that ends now
                     self.messages.append({"role": "assistant", "content": answer})
                     self.messages.append({"role": "user", "content": (
                         f"CHECK (automatic, not from the user): the user asked about a recent period that ends now "
                         f"({now_txt}), but none of your tool calls covers a period ending then. 'The last 7 days' is "
                         "start '*-7d', end '*'. Call the tool again with the right period, then answer in full.")})
+                    continue
+                holes = _PLACEHOLDER.findall(answer) + range_mistakes(answer)
+                if holes and not checked and round_no < rounds:
+                    checked = True
+                    self.messages.append({"role": "assistant", "content": answer})
+                    self.messages.append({"role": "user", "content": (
+                        f"CHECK (automatic, not from the user): your answer has these mistakes: {holes}. Placeholders "
+                        "must be real values from a tool (call it) or left out; a value outside a range is not "
+                        "within it. Answer the user again in full.")})
                     continue
                 if bad and not checked and round_no < rounds:
                     checked = True       # one chance to fix it: call a tool, or answer without those numbers

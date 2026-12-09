@@ -227,6 +227,7 @@ PlantChat/config.local.yaml
 PlantData/local/
 *.yaml.bak
 *.yaml.tmp
+PlantChat/try_chains_results*.json
 
 # Calculation reports (hold plant data)
 PlantChat/reports/
