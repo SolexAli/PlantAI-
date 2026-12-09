@@ -11,12 +11,14 @@ Settings are in config.yaml. A config.local.yaml next to it (not in git) overrid
 any of them, e.g. plant_file for the real plant model at work.
 
 The page is served by a small standard-library web server; pywebview shows it in a native window.
-One window holds every mode (Chat, Plant builder); a sidebar on the left switches between them.
+One window holds every mode (Chat, Plant builder, Artifacts); a sidebar on the left switches between them.
+Every answer also gets a calculation report (report.py) in reports_dir, listed in the Artifacts mode.
 """
 
 import argparse
 import base64
 import json
+import os
 import sys
 import threading
 import webbrowser
@@ -63,11 +65,29 @@ def build(config_path=HERE / "config.yaml", plant_file=None):
     plant.mtime = plant_path.stat().st_mtime
     toolbox = Toolbox(plant, get_source(ds_config))
     llm = make_llm(cfg["llm"])
+    cfg["reports_path"] = (Path(config_path).parent / cfg.get("reports_dir", "reports")).resolve()
     return cfg, Agent(llm, toolbox, mode=(cfg.get("agent") or {}).get("mode", "auto")), llm
 
 
+def save_report(agent, out, question, folder):
+    """Write the calculation report of one answer. Returns its summary, or {'error': ...}; never raises."""
+    import report
+    try:
+        rec = {k: v for k, v in out.items() if k != "charts"}
+        rec = json.loads(json.dumps(rec, default=str))      # numpy numbers, timestamps -> plain JSON
+        rec.setdefault("question", question)
+        rec.setdefault("model", getattr(agent.llm, "model", ""))
+        rec.update(plant=agent.tb.plant.name, data_now=str(agent.tb.src.now())[:16], charts=out.get("charts") or [])
+        return report.save(rec, folder)
+    except Exception as exc:  # a report problem must never lose the answer
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
 # the app window (sidebar + modes) and the page of each mode
-PAGES = {"/": "index.html", "/index.html": "index.html", "/chat": "chat.html", "/builder": "builder.html"}
+PAGES = {"/": "index.html", "/index.html": "index.html", "/chat": "chat.html", "/builder": "builder.html",
+         "/artifacts": "artifacts.html"}
+REPORT_TYPES = {".pdf": "application/pdf", ".html": "text/html; charset=utf-8", ".png": "image/png",
+                ".json": "application/json"}
 
 
 def _plant_module():
@@ -77,6 +97,7 @@ def _plant_module():
 
 class Handler(BaseHTTPRequestHandler):
     agent = None
+    reports = HERE / "reports"
     llm_status = "ready"
     lock = threading.Lock()
 
@@ -152,6 +173,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, {"error": str(exc)})
                 return
             self._send(200, {"tags": tags})
+        elif path == "/api/artifacts":
+            import report
+            self._send(200, {"reports": report.list_reports(self.reports), "folder": str(self.reports)})
+        elif path.startswith("/api/artifacts/"):
+            import report
+            parts = path.split("/")
+            f = report.report_file(self.reports, *parts[3:5]) if len(parts) == 5 else None
+            if f is None:
+                self._send(404, {"error": "no such report file"})
+            else:
+                self._send(200, f.read_bytes(), REPORT_TYPES[f.suffix])
         elif path == "/api/info":
             plant = self.agent.tb.plant
             self._send(200, {"plant": plant.name, "model": self.agent.llm.model,
@@ -182,6 +214,26 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
                 return
             self._send(200, {**self._model_reply(pm.load_model(path), problems), "saved": True})
+        elif self.path.startswith("/api/artifacts/") and self.path.endswith("/open"):
+            import report  # open the report in the PC's own PDF viewer (or its folder)
+            parts = self.path.split("/")
+            rid = parts[3] if len(parts) == 5 else ""
+            name = body.get("file") or "report.pdf"
+            f = report.report_file(self.reports, rid, name) if name != "folder" else (
+                report.report_file(self.reports, rid, "record.json"))
+            if f is None:
+                self._send(404, {"error": "no such report"})
+                return
+            target = f.parent if name == "folder" else f
+            try:
+                if hasattr(os, "startfile"):
+                    os.startfile(str(target))  # Windows: the default app for the file
+                else:
+                    webbrowser.open(target.as_uri())
+            except Exception as exc:
+                self._send(500, {"error": str(exc)})
+                return
+            self._send(200, {"ok": True, "path": str(target)})
         elif self.path == "/api/reset":
             with self.lock:
                 self.agent.reset()
@@ -199,8 +251,10 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
                 return
-            out["charts"] = [base64.b64encode(png).decode("ascii") for png in out["charts"]]
-            self._send(200, out)
+            artifact = save_report(self.agent, out, question, self.reports)
+            charts = [base64.b64encode(png).decode("ascii") for png in out["charts"]]
+            out = json.loads(json.dumps({k: v for k, v in out.items() if k != "charts"}, default=str))
+            self._send(200, {**out, "charts": charts, "artifact": artifact})
         else:
             self._send(404, {"error": "not found"})
 
@@ -211,9 +265,11 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
 
 
-def start_server(agent, host, port):
+def start_server(agent, host, port, reports=None):
     """Run the web server in a background thread. Falls back to a free port if the port is busy."""
     Handler.agent = agent
+    if reports:
+        Handler.reports = Path(reports)
     try:
         server = Server((host, port), Handler)
     except OSError:  # port taken (maybe another PlantChat window): use any free port
@@ -258,10 +314,12 @@ def main():
                   "" if step["ok"] else f"ERROR {step['error']}")
         print(out["answer"])
         print(f"({out['seconds']} s, {len(out['charts'])} chart(s))")
+        art = save_report(agent, out, args.ask, cfg["reports_path"])
+        print("Calculation report:", cfg["reports_path"] / art["id"] / art["file"] if "id" in art else art["error"])
         return
 
     threading.Thread(target=warm_up, args=(llm,), daemon=True).start()
-    server, url = start_server(agent, cfg["web"]["host"], cfg["web"]["port"])
+    server, url = start_server(agent, cfg["web"]["host"], cfg["web"]["port"], cfg["reports_path"])
     print(f"PlantChat running at {url}  (model {llm.model}). Close the window or press Ctrl+C to stop.")
 
     page = url + ("/#builder" if args.builder else "/")

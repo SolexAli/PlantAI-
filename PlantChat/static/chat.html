@@ -251,6 +251,15 @@ async function ask() {
       chip.onclick = () => plan.classList.toggle("open");
       row.appendChild(chip); bot.el.appendChild(row); bot.el.appendChild(plan);
     }
+    if (out.artifact?.id) {        // this answer's calculation report, in the Artifacts mode
+      let row = bot.el.querySelector(".meta-row");
+      if (!row) { row = document.createElement("div"); row.className = "meta-row"; bot.el.insertBefore(row, bot.el.querySelector(".plan")); }
+      const rep = document.createElement("button"); rep.className = "chip";
+      rep.textContent = "Calculation report"; rep.title = "Blocks, parameters and results of this answer (PDF)";
+      rep.onclick = () => window.parent.plantShell ? window.parent.plantShell.openArtifact(out.artifact.id)
+                                                   : window.open(`/api/artifacts/${encodeURIComponent(out.artifact.id)}/${out.artifact.file}`);
+      row.appendChild(rep);
+    }
   } catch (e) { bot.stop(); bot.el.className = "answer err"; bot.el.textContent = "Request failed: " + e; }
   finally { busy = false; send.disabled = !q.value.trim(); q.focus(); scroll(); }
 }
