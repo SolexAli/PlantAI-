@@ -43,6 +43,11 @@ GENERIC_SYNONYMS = {
     "state": ["state", "status", "position", "on", "off", "open", "closed"],
 }
 
+# Words that say nothing about which attribute is meant ('the elevator motor', 'average c1 amps').
+FILLER_WORDS = {"the", "a", "an", "of", "for", "on", "in", "at", "its", "value", "values", "signal", "reading",
+                "readings", "data", "average", "avg", "mean", "actual", "pv", "measured", "motor", "tag", "trend",
+                "plot", "now", "current value", "level"}
+
 # What an attribute is for. "running" marks the signal that says whether the asset is running.
 ROLES = ["running", "process", "state", "quality", "setpoint"]
 
@@ -71,6 +76,16 @@ def _states(raw):
         except (TypeError, ValueError):
             out[k] = str(v)
     return out
+
+
+def _limits(attr):
+    """' (normal 90-125, trip 160)' for the catalog, so the model never has to guess a limit."""
+    parts = []
+    if attr.normal_range:
+        parts.append(f"normal {attr.normal_range[0]:g}-{attr.normal_range[1]:g}")
+    if attr.trip_high is not None:
+        parts.append(f"trip {attr.trip_high:g}")
+    return f" ({', '.join(parts)})" if parts else ""
 
 
 @dataclass
@@ -374,43 +389,68 @@ class Plant:
         self.links = [l for l in self.model.get("links", []) if l.get("from") in by_id and l.get("to") in by_id]
 
     # -- lookup ----------------------------------------------------------------
-    def find_asset(self, text):
-        """Best asset for free text: the longest nickname that appears in it.
+    def assets_in(self, text, by_type=True):
+        """Every asset named in free text (by name, id or nickname, as whole words).
 
-        If no asset name matches, a template nickname ('the weighbelt') is used
-        when exactly one asset has that template.
+        A short name inside a longer name of another asset does not count ('product' inside
+        'product weighbelt' only names the weighbelt). If no asset name appears, a template
+        nickname ('the weighbelt') names every asset of that template.
         """
         text = _norm(text)
-        best, best_len = None, 0
+        hits = []
         for asset in self.assets:
             for nick in asset.names():
-                if _contains_word(text, nick) and len(nick) > best_len:
-                    best, best_len = asset, len(nick)
-        if best is not None:
-            return best
+                for m in re.finditer(rf"(?<![\w]){re.escape(nick)}(?![\w])", text):
+                    hits.append((m.start(), m.end(), asset))
+        hits = [h for h in hits if not any(o[2] is not h[2] and o[0] <= h[0] and h[1] <= o[1]
+                                           and o[1] - o[0] > h[1] - h[0] for o in hits)]
+        found = []
+        for h in sorted(hits, key=lambda h: h[0]):
+            if not any(f is h[2] for f in found):
+                found.append(h[2])
+        if found or not by_type:
+            return found
         for asset in self.assets:
             type_names = {_norm(n) for n in [asset.type_name, *asset.type_nicknames] if n}
             if any(_contains_word(text, n) for n in type_names):
-                same = [a for a in self.assets if a.type == asset.type]
-                if len(same) == 1:
-                    return asset
-        return None
+                found.append(asset)
+        return found
+
+    def find_asset(self, text):
+        """The one asset named in free text, or None when none or several are named."""
+        found = self.assets_in(text)
+        return found[0] if len(found) == 1 else None
+
+    def match_asset(self, text):
+        """Like find_asset, but says what went wrong: no asset, or several (ambiguous)."""
+        found = self.assets_in(text)
+        if not found:
+            raise ResolveError(f"No asset matches {text!r}. Known assets: {self.asset_names()}. If the user named "
+                               "an asset that is not in this list, tell them it does not exist.")
+        if len(found) > 1:
+            if not self.assets_in(text, by_type=False):    # only a kind of equipment was named ('compactor 3')
+                raise ResolveError(f"{text!r} does not name one asset. Assets of that kind: "
+                                   f"{[a.name for a in found]}. Ask the user which one they mean; if they named one "
+                                   "that is not in this list, tell them it does not exist.")
+            raise ResolveError(f"{text!r} names several assets: {[a.name for a in found]}. Do not pick one "
+                               f"yourself: use each of them as a separate signal, or ask the user.")
+        return found[0]
 
     def resolve(self, text, attribute=None):
-        """Turn 'compactor 1 amps' (or asset='compactor 1', attribute='amps') into a Signal."""
+        """Turn 'compactor 1 amps' (or asset='compactor 1', attribute='amps') into a Signal.
+
+        Refuses instead of guessing: an attribute the asset does not have ('elevator pressure'),
+        two attributes at once ('compactor 1 temp amps') or two assets in one signal.
+        """
         full = _norm(f"{text} {attribute or ''}")
         # exact tag name given
         for asset in self.assets:
             for attr in asset.attributes:
-                if _norm(attr.tag) in full:
+                if _contains_word(full, _norm(attr.tag)):
                     return Signal(asset, attr)
-        asset = self.find_asset(full)
-        if asset is None:
-            raise ResolveError(f"No asset matches {text!r}. Known assets: {self.asset_names()}")
+        asset = self.match_asset(full)
         if not asset.attributes:
             raise ResolveError(f"{asset.name} has no tags assigned in the plant model yet.")
-        if len(asset.attributes) == 1:
-            return Signal(asset, asset.attributes[0])
         rest = full
         names = asset.names() | {_norm(n) for n in [asset.type_name, *asset.type_nicknames] if n}
         for nick in sorted(names, key=len, reverse=True):
@@ -418,16 +458,26 @@ class Plant:
         rest = _norm(rest)
         scored = []
         for attr in asset.attributes:
-            score = sum(len(k) for k in attr.keywords() if k and _contains_word(rest, k))
-            scored.append((score, attr))
+            covered = set()
+            for k in attr.keywords():
+                for m in re.finditer(rf"(?<![\w]){re.escape(k)}(?![\w])", rest):
+                    if len(k) > 1:      # one-letter units ('a', '%') are too easily an ordinary word
+                        covered |= set(range(m.start(), m.end()))
+            scored.append((len(covered), covered, attr))
         scored.sort(key=lambda s: -s[0])
-        if scored[0][0] == 0:
-            if not rest:
+        best_score, best_cov, best = scored[0]
+        has = [a.name for a in asset.attributes]
+        if best_score == 0:
+            words = [w for w in re.findall(r"[\w%/.]+", rest) if w not in FILLER_WORDS]
+            if not words:
                 return Signal(asset, asset.primary())
-            raise ResolveError(
-                f"{asset.name} has no attribute matching {rest!r}. "
-                f"It has: {[a.name for a in asset.attributes]}")
-        return Signal(asset, scored[0][1])
+            raise ResolveError(f"{asset.name} has no attribute matching {' '.join(words)!r}. It has: {has}. "
+                               f"Do not use another attribute instead: tell the user it is not measured.")
+        others = [a.name for sc, cov, a in scored[1:] if sc and not cov <= best_cov]
+        if others:
+            raise ResolveError(f"{text!r} names more than one attribute of {asset.name}: "
+                               f"{[best.name, *others]}. Use one signal per attribute.")
+        return Signal(asset, best)
 
     def asset_names(self):
         return [a.name for a in self.assets]
@@ -436,7 +486,7 @@ class Plant:
         """Short text listing of the plant for the LLM's system prompt (names only, no data)."""
         lines = []
         for a in self.assets:
-            attrs = ", ".join(f"{x.name} [{x.unit}]" for x in a.attributes) or "no tags yet"
+            attrs = ", ".join(f"{x.name} [{x.unit}]" + _limits(x) for x in a.attributes) or "no tags yet"
             nicks = ", ".join(n for n in a.nicknames if _norm(n) != _norm(a.name))
             kind = a.type_name or a.type
             also = f"; also called: {nicks}" if nicks else ""
