@@ -12,9 +12,13 @@ import time
 
 import pandas as pd
 
+import planner
 from tools import TOOL_SCHEMAS, ToolError
 
 MAX_ROUNDS = 6
+COMPLEX_ROUNDS = 12        # complex questions may chain more steps
+RESULT_CHARS = 3500        # a block result longer than this is shortened for the model (full data stays referenceable)
+CHARS_PER_TOKEN = 3.2      # rough size of JSON-heavy text in Qwen tokens, to keep the context inside num_ctx
 _MONTHS = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 # dates, times and years are not measured values: they are removed before the numbers are checked
 _NOT_VALUES = [
@@ -97,6 +101,29 @@ How to answer:
 - After the tool results arrive, answer in a few short sentences or a short list with times and units.
   Point out anything abnormal: a minimum or maximum well outside the normal range, values near a
   trip limit, or missing data. Do not call something normal if its minimum or maximum is far outside the range.
+"""
+
+
+CHAIN_GUIDE = """
+This question needs several connected steps. Think it through first: what the user wants, which
+blocks give it, in which order, and what each step passes to the next. Then:
+- Every block result carries a "step" id (s1, s2, ...). A later call can take an earlier result as an
+  argument with a reference instead of copying numbers or times by hand:
+  '$s1.last_event.stopped_at', '$s1.events' (the full list, also items not shown to you),
+  '$s2.average', '$s1.events[0].start', '$s1.events[*].minutes', '$s1.last_event.stopped_at - 2h'.
+- To run connected steps in one go, call run_plan with your own step ids, for example
+  {{"goal": "amps before each compactor 2 trip", "steps": [
+    {{"id": "trips", "block": "find_stops", "args": {{"asset": "compactor 2", "only_trips": true}}}},
+    {{"id": "amps", "block": "event_window", "args": {{"signals": ["compactor 2 amps"], "times": "$trips.events", "before": "1h"}}}}]}}
+  Every step is checked before anything runs. If a step fails, fix it and send only the steps still to do:
+  they can use the finished ones.
+- More blocks for this: find_excursions (every episode above/below a limit), event_window (signals around
+  many events, against a baseline), compare_periods (2 to 8 periods side by side), distribution
+  (percentiles), change_points (level shifts), rank_signals (which is highest), and compute.
+- Never do arithmetic yourself. Differences, ratios, percentages, sums and averages of results come from
+  compute, e.g. compute '($b.average - $a.average) / $a.average * 100'.
+- When every step is done, answer the whole question: each finding with its numbers, then a short
+  conclusion. Say plainly what the data does not show or could not be checked.
 """
 
 
@@ -253,10 +280,25 @@ def _plain_maths(text):
 
 
 class Agent:
-    def __init__(self, llm, toolbox):
+    def __init__(self, llm, toolbox, mode="auto"):
         self.llm = llm
         self.tb = toolbox
-        self.schemas = {t["function"]["name"]: t["function"] for t in TOOL_SCHEMAS}
+        self.mode = mode                     # "auto" (router), "simple" or "complex"
+        self.current_mode = "simple"
+        try:
+            from advanced import ADVANCED_SCHEMAS, PLAN_SCHEMA
+        except ImportError:                  # pragma: no cover
+            ADVANCED_SCHEMAS, PLAN_SCHEMA = [], None
+        # simple questions see the original blocks; complex ones also the chainable blocks and run_plan
+        self.simple_tools = list(TOOL_SCHEMAS)
+        extra = [s for s in ADVANCED_SCHEMAS if hasattr(toolbox, s["function"]["name"])]
+        self.complex_tools = self.simple_tools + extra + ([PLAN_SCHEMA] if PLAN_SCHEMA and extra else [])
+        self.schemas = {t["function"]["name"]: t["function"] for t in self.complex_tools}
+        import inspect
+        try:
+            self._takes_think = "think" in inspect.signature(llm.chat).parameters
+        except (TypeError, ValueError):
+            self._takes_think = False
         self.reset()
 
     def system_prompt(self):
@@ -264,7 +306,7 @@ class Agent:
         now = src.now()
         today = now.normalize()
         start = getattr(src, "data_start", None)
-        return SYSTEM_PROMPT.format(
+        return (SYSTEM_PROMPT + (CHAIN_GUIDE if self.current_mode == "complex" else "")).format(
             plant_name=plant.name, catalog=plant.catalog(), tz=src.tz,
             now=now.strftime("%Y-%m-%d %H:%M"),
             data_start=start.strftime("%Y-%m-%d") if start is not None else "unknown",
@@ -275,7 +317,12 @@ class Agent:
         )
 
     def reset(self):
+        self.current_mode = "simple"
         self.messages = [{"role": "system", "content": self.system_prompt()}]
+        self.store = {}        # step id -> full result, for references in later calls
+        self.step_no = 0
+        self.plan_no = 0
+        self.turn_start = 1    # index of the current question in self.messages
 
     # -- validation of one planned call ---------------------------------------------
     def _validate(self, call):
@@ -332,7 +379,7 @@ class Agent:
             if (h1, m1) > (h2, m2) and not re.search(r"overnight|next day|night|previous|before", question, re.I):
                 raise ToolError(f"The user wrote {clock.group(0)!r}: the end time is before the start time. Do not "
                                 "swap or guess. Ask the user whether they mean overnight or the other way round.")
-        if name in ("trend", "statistics"):
+        if name in ("trend", "statistics", "find_excursions", "distribution", "change_points"):
             asked = self._measure_words(question)
             texts = args.get("signals") if name == "trend" else [args.get("signal")]
             have = set()
@@ -418,16 +465,184 @@ class Agent:
                 raise ToolError(f"The user asked about all of {label}, but this call covers {s:%Y-%m-%d %H:%M} to "
                                 f"{e:%Y-%m-%d %H:%M}. Use start '{a:%Y-%m-%d}' and end '{(b - pd.Timedelta('1min')):%Y-%m-%d}'.")
 
-    def ask(self, question):
-        """Answer one user message. Returns {'answer', 'charts', 'trace', 'seconds'}."""
+    # -- running block calls ------------------------------------------------------------------
+    def _new_id(self):
+        self.step_no += 1
+        while f"s{self.step_no}" in self.store:
+            self.step_no += 1
+        return f"s{self.step_no}"
+
+    def _prepare_compute(self, args, used):
+        """compute: references in the expression become names v1, v2 ... with their values."""
+        expr = str(args.get("expression", ""))
+        values, names = {}, {}
+
+        def name(m):
+            key = m.group(0)
+            if key not in names:
+                names[key] = f"v{len(names) + 1}"
+                used.add(m.group(1))
+                values[names[key]] = planner.lookup(m.group(1), m.group(2), self.store)
+            return names[key]
+        args["_shown"] = expr
+        args["expression"] = planner.REF.sub(name, expr)
+        args["_values"] = values
+
+    def _run_step(self, call, question, round_no, run, sid=None, plan=None):
+        """Validate, check and run one block call. Records it in run['trace'] and the reference store.
+        Returns the result as the model sees it (shortened if long, with its step id)."""
+        sid = sid or self._new_id()
+        raw = call.get("arguments") or {}
+        step = {"id": sid, "tool": call.get("name"), "arguments": raw, "round": round_no, "plan": plan,
+                "inputs_from": [], "ok": False}
+        try:
+            used = set()
+            if call.get("name") == "compute":
+                args = dict(raw)
+                self._prepare_compute(args, used)
+                extra_args = {k: args.pop(k) for k in ("_values", "_shown")}
+            else:
+                args = planner.resolve(raw, self.store, used)
+                extra_args = {}
+            step["inputs_from"] = sorted(used, key=lambda x: list(self.store).index(x) if x in self.store else 0)
+            if used:
+                step["resolved_arguments"] = args
+            name, args = self._validate({"name": call.get("name"), "arguments": args})
+            if name == "event_window" and isinstance(args.get("times"), list):
+                flat = []
+                for x in args["times"]:
+                    flat.extend(x if isinstance(x, list) else [x])
+                args["times"] = flat
+            if used and any(k in args for k in ("start", "end")):
+                # times taken from earlier results are the data's own, not the user's words: only the
+                # checks that do not compare the period with the question apply
+                notes = self._guard(name, {k: v for k, v in args.items() if k not in ("start", "end", "at")},
+                                    question)
+            else:
+                notes = self._guard(name, args, question)
+            step["used_arguments"] = dict(args)
+            result, pngs = self.tb.call(name, **args, **extra_args)
+            if notes and isinstance(result, dict):
+                result["ignored_arguments"] = notes
+            step["charts"] = list(range(len(run["charts"]), len(run["charts"]) + len(pngs)))
+            run["charts"].extend(pngs)
+            step["ok"] = True
+            full = dict(result) if isinstance(result, dict) else {"value": result}
+            full.update(getattr(self.tb, "extra", {}) or {})
+            self.store[sid] = full
+        except (ToolError, planner.PlanError) as exc:
+            result = {"error": str(exc)}
+            step["error"] = str(exc)
+        except Exception as exc:  # a bug in a block: report it, don't crash the chat
+            result = {"error": f"{type(exc).__name__}: {exc}"}
+            step["error"] = result["error"]
+        step["result"] = result
+        run["trace"].append(step)
+        if self.current_mode != "complex" or "error" in result:
+            return result
+        shown = planner.summarize(result, RESULT_CHARS, sid)
+        return {"step": sid, **shown}
+
+    def _run_plan(self, args, question, round_no, run):
+        """Check a whole plan, then run its steps in order; stop at the first failing step."""
+        self.plan_no += 1
+        pid = f"p{self.plan_no}"
+        record = {"id": pid, "goal": args.get("goal"), "round": round_no, "steps": [], "ok": False}
+        run["plans"].append(record)
+        try:
+            steps = planner.normalize_steps(args.get("steps"))
+        except planner.PlanError as exc:
+            record["problems"] = [str(exc)]
+            return {"error": f"The plan was not run: {exc}"}
+        allowed = {n for n in self.schemas if n != "run_plan"}
+        problems = planner.check_plan(steps, allowed, list(self.store))
+        for i, st in enumerate(steps):
+            if isinstance(st, dict) and st.get("block") in allowed and isinstance(st.get("args"), dict):
+                need = self.schemas[st["block"]]["parameters"].get("required", [])
+                miss = [k for k in need if st["args"].get(k) in (None, "")]
+                if miss:
+                    problems.append(f"step {i + 1} ({st.get('id')}): {st['block']} needs {miss}")
+        if problems:
+            record["problems"] = problems
+            return {"error": "The plan was not run. Fix these and send it again: " + "; ".join(problems)}
+        out = {"plan": pid, "goal": args.get("goal"), "steps": []}
+        for i, st in enumerate(steps):
+            res = self._run_step({"name": st["block"], "arguments": st["args"]}, question, round_no, run,
+                                 sid=st["id"], plan=pid)
+            record["steps"].append(st["id"])
+            if "error" in res:
+                out["steps"].append({"id": st["id"], "block": st["block"], "ok": False, "error": res["error"]})
+                rest = [s_["id"] for s_ in steps[i + 1:]]
+                out["stopped"] = (f"step {st['id']} failed, so {rest or 'nothing else'} did not run. Fix it and send "
+                                  "the remaining steps; they can use the finished steps by their ids.")
+                return out
+            out["steps"].append({"id": st["id"], "block": st["block"], "ok": True,
+                                 "result": {k: v for k, v in res.items() if k != "step"}})
+        record["ok"] = True
+        text = json.dumps(out, default=str)
+        if len(text) > 3 * RESULT_CHARS:       # many big steps: shorten each a bit more
+            for s_ in out["steps"]:
+                if "result" in s_:
+                    s_["result"] = planner.summarize(s_["result"], RESULT_CHARS // 2, s_["id"])
+        return out
+
+    # -- context -------------------------------------------------------------------------------
+    def _fit_context(self, tools):
+        """Keep the prompt inside the model's context (num_ctx), leaving room to think and answer.
+        Old questions' tool results are shortened first, then the oldest questions are dropped."""
+        num_ctx = int(getattr(self.llm, "num_ctx", 0) or 0)
+        if not num_ctx:
+            return
+        reserve = min(12000, num_ctx // 3) if self.current_mode == "complex" else min(3000, num_ctx // 4)
+        budget = (num_ctx - reserve) * CHARS_PER_TOKEN
+        size = lambda: len(json.dumps(self.messages, default=str)) + len(json.dumps(tools or [], default=str))
+        if size() <= budget:
+            return
+        for m in self.messages[1:self.turn_start]:
+            if m.get("role") == "tool" and len(m["content"]) > 600:
+                m["content"] = m["content"][:600] + ' ... (shortened: an earlier question)"'
+        while size() > budget and self.turn_start > 1:
+            nxt = next((i for i in range(2, self.turn_start + 1)
+                        if i == self.turn_start or self.messages[i].get("role") == "user"), self.turn_start)
+            del self.messages[1:nxt]
+            self.turn_start -= nxt - 1
+
+    def _finish(self, run, answer):
+        return {"answer": answer, "charts": run["charts"], "trace": run["trace"],
+                "seconds": round(time.time() - run["t0"], 1), "question": run["question"],
+                "model": getattr(self.llm, "model", None), "mode": run["mode"], "mode_reason": run["why"],
+                "thinking": run["thinking"], "tokens": run["tokens"], "plans": run["plans"]}
+
+    def ask(self, question, mode=None):
+        """Answer one user message. Returns {'answer', 'charts', 'trace', 'seconds', 'question', 'model', 'mode',
+        'thinking', 'tokens', 'plans'}. trace is a flat list of block calls in the order they ran."""
+        mode = mode or self.mode
+        if mode not in ("simple", "complex"):
+            mode, why = planner.route(question)
+        else:
+            why = "set in the config" if mode == self.mode else "retry"
+        if mode != self.current_mode:
+            self.current_mode = mode
+            self.messages[0] = {"role": "system", "content": self.system_prompt()}
+        self.turn_start = len(self.messages)
         t0 = time.time()
         self.messages.append({"role": "user", "content": question})
-        charts, trace = [], []
-        tools = list(TOOL_SCHEMAS)
+        run = {"charts": [], "trace": [], "thinking": [], "tokens": [], "plans": [], "mode": mode, "why": why,
+               "question": question, "t0": t0}
+        charts, trace = run["charts"], run["trace"]
+        tools = self.complex_tools if mode == "complex" else self.simple_tools
+        rounds = COMPLEX_ROUNDS if mode == "complex" else MAX_ROUNDS
         checked = nudged = recent_checked = False
-        for round_no in range(MAX_ROUNDS + 1):
-            reply = self.llm.chat(self.messages, tools=tools if round_no < MAX_ROUNDS else None)
-            if not reply["tool_calls"] and round_no < MAX_ROUNDS:
+        for round_no in range(rounds + 1):
+            self._fit_context(tools if round_no < rounds else None)
+            reply = self.llm.chat(self.messages, tools=tools if round_no < rounds else None,
+                                  **({"think": mode == "complex"} if self._takes_think else {}))
+            reply.setdefault("tool_calls", [])
+            if reply.get("thinking"):
+                run["thinking"].append({"round": round_no, "text": reply["thinking"]})
+            if reply.get("tokens"):
+                run["tokens"].append({"round": round_no, **reply["tokens"]})
+            if not reply["tool_calls"] and round_no < rounds:
                 reply["tool_calls"] = _leaked_calls(reply["content"])
             if not reply["tool_calls"]:
                 answer = _strip_think(re.sub(r"<tool_call>.*?(</tool_call>|$)", "", reply["content"] or "", flags=re.S))
@@ -437,7 +652,7 @@ class Agent:
                        and not m["content"].startswith('{"error"')]
                 bad = unverified_numbers(answer, ran, question, allow_question=bool(ran),
                                          plain=[self.messages[0]["content"]])
-                if not ran and not nudged and round_no < MAX_ROUNDS and _PROMISE.search(answer):
+                if not ran and not nudged and round_no < rounds and _PROMISE.search(answer):
                     nudged = True        # it said it would fetch data but did not call a tool
                     self.messages.append({"role": "assistant", "content": answer})
                     self.messages.append({"role": "user", "content": (
@@ -445,7 +660,7 @@ class Agent:
                         "Call the tool now, then answer the user's question in full.")})
                     continue
                 now_txt = self.tb.src.now().strftime("%Y-%m-%d %H:%M")
-                if (ran and not recent_checked and round_no < MAX_ROUNDS and _RECENT.search(question)
+                if (ran and not recent_checked and round_no < rounds and _RECENT.search(question)
                         and not any(now_txt in r for r in ran)):
                     recent_checked = True   # "last 7 days" must include a period that ends now
                     self.messages.append({"role": "assistant", "content": answer})
@@ -454,7 +669,7 @@ class Agent:
                         f"({now_txt}), but none of your tool calls covers a period ending then. 'The last 7 days' is "
                         "start '*-7d', end '*'. Call the tool again with the right period, then answer in full.")})
                     continue
-                if bad and not checked and round_no < MAX_ROUNDS:
+                if bad and not checked and round_no < rounds:
                     checked = True       # one chance to fix it: call a tool, or answer without those numbers
                     self.messages.append({"role": "assistant", "content": answer})
                     self.messages.append({"role": "user", "content": (
@@ -468,32 +683,22 @@ class Agent:
                     answer += ("\n\n(Check: these numbers could not be traced to the data and may be wrong: "
                                + ", ".join(bad) + ".)")
                 self.messages.append({"role": "assistant", "content": answer})
-                return {"answer": answer, "charts": charts, "trace": trace,
-                        "seconds": round(time.time() - t0, 1)}
+                return self._finish(run, answer)
             self.messages.append({"role": "assistant", "content": reply["content"],
                                   "tool_calls": [{"function": {"name": c["name"], "arguments": c["arguments"]}}
                                                  for c in reply["tool_calls"]]})
             for call in reply["tool_calls"]:
-                step = {"tool": call.get("name"), "arguments": call.get("arguments")}
-                try:
-                    name, args = self._validate(call)
-                    notes = self._guard(name, args, question)
-                    step["used_arguments"] = dict(args)
-                    result, pngs = self.tb.call(name, **args)
-                    if notes and isinstance(result, dict):
-                        result["ignored_arguments"] = notes
-                    charts.extend(pngs)
-                    step["ok"] = True
-                except ToolError as exc:
-                    result = {"error": str(exc)}
-                    step["ok"] = False
-                    step["error"] = str(exc)
-                except Exception as exc:  # a bug in a block: report it, don't crash the chat
-                    result = {"error": f"{type(exc).__name__}: {exc}"}
-                    step["ok"] = False
-                    step["error"] = result["error"]
-                trace.append(step)
+                if call.get("name") == "run_plan":
+                    result = self._run_plan(call.get("arguments") or {}, question, round_no, run)
+                else:
+                    result = self._run_step(call, question, round_no, run)
                 self.messages.append({"role": "tool", "tool_name": call.get("name"),
                                       "content": json.dumps(result, default=str)})
-        return {"answer": "I could not finish that within the step limit.", "charts": charts,
-                "trace": trace, "seconds": round(time.time() - t0, 1)}
+        if mode == "simple" and self.mode == "auto":
+            # the fast path ran out of steps: try once more with thinking and the chainable blocks
+            self.messages = self.messages[:self.turn_start]
+            again = self.ask(question, mode="complex")
+            again["escalated"] = "the quick mode ran out of steps, so the question was answered again in depth"
+            again["seconds"] = round(time.time() - t0, 1)
+            return again
+        return self._finish(run, "I could not finish that within the step limit.")
