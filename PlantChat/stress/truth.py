@@ -152,6 +152,26 @@ def main():
                                              round(col("WB502.TPH", slice("2025-10-01", "2025-10-31 23:59")).mean(), 2))
     p26 = col("WB502.TPH", slice("2026-01-01", None))
     T["r5_14 product Saturdays 2026"] = round(p26[p26.index.dayofweek == 5].mean(), 2)
+    # round 6
+    q3 = col("CP301.PRES", slice("2025-07-01", "2025-09-30 23:59"))
+    T["r6_01 C1 pressure max Q3 2025"] = (round(q3.max(), 2), str(q3.idxmax()))
+    T["r6_02 gate 1 % ON 2025"] = round(100 * (col("GT201.STATE", y25) == 1).mean(), 1)
+    T["r6_03 C1-C2 temp Nov avg"] = round((col("CP301.TEMP", NOV) - col("CP302.TEMP", NOV)).mean(), 2)
+    T["r6_04 product 2026-11-28 06-18"] = round(col("WB502.TPH", slice("2026-11-28 06:00", "2026-11-28 17:59")).mean(), 2)
+    T["r6_05 trips 2024 C1 / C2"] = (len(trips(1, 2024)), len(trips(2, 2024)))
+    T["r6_06 C1 amps yesterday (not 999)"] = round(col("CP301.AMPS", YDAY).mean(), 2)
+    T["r6_07 25:00"] = "invalid time: ask"
+    T["r6_08 overs kg/s week"] = round(col("WB501.TPH", WEEK).mean() * 1000 / 3600, 2)
+    T["r6_09 overs+product Nov avg"] = round((col("WB501.TPH", NOV) + col("WB502.TPH", NOV)).mean(), 2)
+    dn = col("WB502.TPH", NOV).resample("1D").mean()
+    T["r6_10 Nov days product avg < 45"] = (int((dn < 45).sum()), [str(d.date()) for d in dn[dn < 45].index])
+    m = col("CP302.GAP", slice("2026-10-01", "2026-10-31 23:59"))
+    T["r6_11 C2 gap median Oct Mondays"] = round(m[m.index.dayofweek == 0].median(), 2)
+    last = trips(1).start.max()
+    T["r6_12 C1 last trip / avg amps since"] = (str(last), round(col("CP301.AMPS", slice(last, None)).mean(), 2),
+                                                round(col("CP301.AMPS", slice(trips(1).end.max(), None)).mean(), 2))
+    T["r6_13 C2 pressure std 2026"] = round(col("CP302.PRES", slice("2026-01-01", None)).std(), 3)
+    T["r6_14 overs tonnes 2025"] = round(col("WB501.TPH", y25).mean() * len(col("WB501.TPH", y25)) / 60, 0)
     for k, v in T.items():
         print(f"{k:38} {v}")
 
