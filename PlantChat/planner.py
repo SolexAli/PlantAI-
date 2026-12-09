@@ -317,10 +317,25 @@ _COMPLEX = [
 ]
 
 
+# open "is anything wrong?" questions: a health scan, split equipment by equipment
+_SCAN = [
+    r"\bhealth ?(?:check|scan|report|status)\b|\b(?:full|plant|equipment|circuit)[- ](?:scan|check ?up|review)\b",
+    r"\b(?:anything|something|what(?:'s| is)?|any(?:thing)?) (?:\w+ ){0,2}(?:abnormal|unusual|odd|strange|wrong|weird"
+    r"|out of the ordinary)\b",
+    r"\b(?:find|spot|see|notice|flag|report)\b.{0,30}\b(?:abnormal|unusual|anomal\w*|problems?|issues?)\b",
+    r"\bany (?:problems|issues|anomal\w+|abnormalit\w+)\b|\banomal(?:y|ies)\b",
+    r"\bhow (?:is|was|are|were) (?:the |my |our )?(?:plant|circuit|equipment)\b.{0,20}\b(?:doing|running|going)\b",
+]
+
+
 def route(question):
-    """'complex' when the question needs several chained steps or deeper reasoning, else 'simple'.
-    Returns (mode, reason)."""
+    """'scan' for open health-check questions, 'complex' when the question needs several chained steps or
+    deeper reasoning, else 'simple'. Returns (mode, reason)."""
     q = question.strip()
+    for pat in _SCAN:
+        m = re.search(pat, q, re.I)
+        if m:
+            return "scan", f"health scan: matched {m.group(0)!r}"
     for pat in _COMPLEX:
         m = re.search(pat, q, re.I)
         if m:

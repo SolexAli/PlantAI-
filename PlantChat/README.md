@@ -182,6 +182,21 @@ for the model (first and last items of long lists) while the full data stays ref
 | `compute(expression)` | Arithmetic on earlier results |
 | `run_plan(goal, steps)` | Several of the above in order, checked first |
 
+| `asset_health(asset, start, end, baseline)` | One asset's health check: stops and trips, each signal against its normal range and trip limit, bad data, frozen values, and the shift from its own baseline (default the 7 days before). Findings carry a severity |
+
+**Health scan.** Open questions such as "check the plant for the last 24 hours and tell me if
+anything is abnormal", "full health scan" or "any issues on the screen yesterday?" go to a third
+path, `scan` (`healthscan.py`). The big question is split into small ones, equipment by equipment:
+one `find_stops` on the whole plant, then one `asset_health` per asset in the plant model (or only
+the assets the question names). Findings that only followed another asset's trip or stop, or a
+plant-wide stop, are marked as knock-on effects so one trip doesn't show up as eight problems.
+Then Qwen gets one small prompt per asset that has findings of its own (healthy assets need none)
+and one final prompt that combines the notes, most serious first. Each prompt only sees short,
+ready-made findings, which keeps it easy for an 8B model, and a note with a number that isn't in
+the findings is replaced by the findings themselves. The thresholds are in `ChainToolbox.HEALTH`.
+Slow drifts that build up over weeks (a weighbelt calibration creeping up, roll wear) can sit
+inside the 7-day baseline and are not reliably caught yet.
+
 Every answer returns a full record for the Artifact report: `trace` (one entry per block in the
 order it ran: `id`, `tool`, `arguments`, `resolved_arguments`, `used_arguments`, `inputs_from`,
 `plan`, `round`, `ok`, `error`, `result`, `charts`), plus `mode`, `thinking` (per round),
@@ -211,7 +226,8 @@ or lower `num_ctx` to 24576 in `config.local.yaml`.
 | `plant.py` | Loads, checks and saves the plant model (semantic layer) and resolves names to tags |
 | `tools.py` | The function blocks (data, charts) and their JSON schemas |
 | `advanced.py` | The chainable blocks for complex questions and the `run_plan` schema |
-| `planner.py` | References between steps, plan checks, `compute`, shortening results, the simple/complex router |
+| `planner.py` | References between steps, plan checks, `compute`, shortening results, the simple/complex/scan router |
+| `healthscan.py` | The health scan: an open "anything abnormal?" question split equipment by equipment, then combined |
 | `analysis.py` | The maths the blocks use: formulas, smoothing, correlation, regression, curve fits |
 | `app.py`, `static/index.html` | Local web server, the desktop window (pywebview) and the app shell: the sidebar that switches modes |
 | `static/chat.html` | The chat mode |

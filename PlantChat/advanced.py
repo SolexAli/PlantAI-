@@ -8,6 +8,8 @@ Richer function blocks for multi-step questions, and the schemas the model sees 
     change_points     when a signal's level shifted, and by how much
     rank_signals      several signals ranked by one statistic
     compute           arithmetic on earlier results ('$s1.average / $s2.average * 100')
+    asset_health      one asset's health check: stops and trips, limits, bad data, frozen tags, and a shift
+                      from its own recent baseline (the health scan runs it equipment by equipment)
 
 They are made to be chained: event_window takes the events of find_stops or find_excursions
 as its times, compare_periods takes periods built from earlier results, compute works on any
@@ -542,6 +544,201 @@ class ChainToolbox(Toolbox):
         return result, [png]
 
     # -- compute -----------------------------------------------------------------------------
+    # -- asset_health ----------------------------------------------------------------------
+    HEALTH = {
+        "min_episode_minutes": 10,     # shorter trips outside the normal range are ignored
+        "outside_share": 0.05,         # outside the normal range for more than 5% of running time ...
+        "outside_vs_baseline": 2.0,    # ... and at least 2x as often as in the baseline: abnormal
+        "frozen_minutes": 60,          # a value that does not change for this long while running
+        "settle_minutes": 30,          # readings this soon after a restart are warm-up, not abnormal
+        "bad_data_percent": 2.0,       # more than this % of missing / bad values
+        "shift_of_span": 0.30,         # average moved by 30% of the normal span from the baseline ...
+        "shift_sigmas": 3.0,           # ... and by 3x the day-to-day spread of the baseline
+    }
+
+    def _running_series(self, asset, s, e, step):
+        """True where the asset was running (same rule as find_stops), on a step grid."""
+        attr = asset.primary()
+        if attr is None:
+            return None
+        ser = self.src.interpolated_values(attr.tag, s, e, step)
+        if attr.states:
+            return ser.fillna(1) > 0
+        low = attr.normal_range[0] if attr.normal_range else ser.quantile(0.5)
+        return ser.fillna(low) > 0.2 * low
+
+    @staticmethod
+    def _longest_run(mask):
+        """Longest stretch of True in a boolean series: (length in samples, start time, end time)."""
+        if not mask.any():
+            return 0, None, None
+        ids = (mask != mask.shift()).cumsum()
+        best = max((g for _, g in mask[mask].groupby(ids[mask])), key=len)
+        return len(best), best.index[0], best.index[-1]
+
+    def asset_health(self, asset, start=None, end=None, baseline="7d"):
+        """Health check of one asset over a period: stops and trips, each attribute against its normal range
+        and trip limit, missing data, frozen values, and the shift of its average from the baseline (the same
+        length of time just before, default 7 days). Every finding has a severity: high, medium or low."""
+        a = self._asset(asset)
+        s, e = self._times(start, end, "*-24h")
+        base_len = self._window(baseline or "7d", "baseline")
+        bs = max(s - base_len, getattr(self.src, "data_start", None) or s - base_len)
+        step = max(pd.Timedelta("1min"), ((e - s) / 4000).ceil("1min"))
+        mins = step / pd.Timedelta("1min")
+        H = self.HEALTH
+        findings, checked = [], []
+
+        def add(severity, kind, text, **numbers):
+            findings.append({"severity": severity, "kind": kind, "what": text, **numbers})
+
+        # stops and trips of the asset itself
+        stops = {"count": 0}
+        if a.primary() is not None:
+            stops, _ = self.find_stops(a.name, start=_fmt_time(s), end=_fmt_time(e))
+            evs = self.extra.get("events", stops.get("events", []))
+            own = [ev for ev in evs if not ev.get("whole_circuit_down")]
+            for ev in evs:
+                tripped = "tripped" in str(ev.get("cause", ""))
+                still = ev.get("restarted_at") == "still stopped"
+                with_plant = ev.get("whole_circuit_down")
+                if with_plant and not tripped:
+                    continue                     # plant-wide stops are reported once, by the plant check
+                if not (tripped or still) and len(own) > 3:
+                    continue                     # plant-wide stops are reported once; many short ones below
+                sev = "high" if (tripped or still) else "medium"
+                why = ("TRIPPED: " + ev["cause"]) if tripped else "stopped on its own"
+                add(sev, "trip" if tripped else "stop",
+                    f"{a.name} {why}, at {ev['stopped_at']} for {ev['duration']}"
+                    + (" and is STILL STOPPED" if still else f", restarted {ev['restarted_at']}"),
+                    at=ev["stopped_at"], until=ev["restarted_at"] if not still else _fmt_time(e),
+                    peak_before_stop=ev.get("peak_before_stop"))
+            if len(own) > 3:
+                add("medium", "repeated stops", f"{a.name} stopped {len(own)} times on its own (first "
+                    f"{own[0]['stopped_at']}, last {own[-1]['stopped_at']}): stop-start or a signal that keeps "
+                    "dropping to zero", count=len(own), at=own[0]["stopped_at"], until=own[-1]["stopped_at"])
+        settle = max(1, int(pd.Timedelta(H["settle_minutes"], "min") / step))
+        settled = lambda r: None if r is None else (r.astype(float).rolling(settle, min_periods=1).min() > 0)
+        run_now = settled(self._running_series(a, s, e, step))
+        run_base = settled(self._running_series(a, bs, s, step)) if bs < s else None
+        running_minutes = int(run_now.sum() * mins) if run_now is not None else int((e - s) / pd.Timedelta("1min"))
+
+        for attr in a.attributes:
+            label = f"{a.name} {attr.name}"
+            ser = self.src.interpolated_values(attr.tag, s, e, step)
+            if ser.empty:
+                continue
+            row = {"signal": label, "unit": attr.unit}
+            bad = 100 * ser.isna().mean()
+            row["percent_bad_data"] = _round(bad, 1)
+            if bad > H["bad_data_percent"]:
+                gap, g0, g1 = self._longest_run(ser.isna())
+                add("medium", "bad data", f"{label}: {_round(bad, 1)}% of the values are missing or bad "
+                    f"(longest gap {_duration(gap * step)} from {_fmt_time(g0)})", percent_bad=_round(bad, 1),
+                    at=_fmt_time(g0), until=_fmt_time(g1))
+            if attr.states:
+                row["percent_time_in_state"] = {str(n): _round(100 * (ser == int(k)).mean(), 1)
+                                                for k, n in attr.states.items()}
+                checked.append(row)
+                continue
+            on = run_now.reindex(ser.index).fillna(True).astype(bool) if run_now is not None else \
+                pd.Series(True, index=ser.index)
+            live = ser[on].dropna()
+            if live.empty:
+                row["note"] = "not running in this period"
+                checked.append(row)
+                continue
+            row.update({"average_running": _round(live.mean()), "minimum_running": _round(live.min()),
+                        "maximum": _round(ser.max())})
+            # trip limit (all data: the climb before a trip is what matters)
+            if attr.trip_high is not None:
+                above = int((ser > attr.trip_high).sum() * mins)
+                row["trip_limit"] = attr.trip_high
+                if above:
+                    add("high", "above trip limit", f"{label} was above its trip limit {attr.trip_high} {attr.unit} "
+                        f"for {above} min (peak {_round(ser.max(), 1)} {attr.unit} at {_fmt_time(ser.idxmax())})",
+                        minutes=above, peak=_round(ser.max(), 1), limit=attr.trip_high, at=_fmt_time(ser.idxmax()))
+                elif ser.max() > attr.trip_high - 0.1 * abs(attr.trip_high):
+                    add("medium", "near trip limit", f"{label} came within 10% of its trip limit: peak "
+                        f"{_round(ser.max(), 1)} {attr.unit} (limit {attr.trip_high}) at {_fmt_time(ser.idxmax())}",
+                        peak=_round(ser.max(), 1), limit=attr.trip_high, at=_fmt_time(ser.idxmax()))
+            base = None
+            if run_base is not None:
+                bser = self.src.interpolated_values(attr.tag, bs, s, step)
+                bon = run_base.reindex(bser.index).fillna(True).astype(bool)
+                base = bser[bon].dropna()
+            # normal range, while running, compared with how often it happened in the baseline
+            if attr.normal_range:
+                lo, hi = attr.normal_range
+                span = (hi - lo) or 1.0
+                row["normal_range"] = [lo, hi]
+                for side, mask, b_mask in (
+                        ("above", live > hi, (base > hi) if base is not None and len(base) else None),
+                        ("below", live < lo, (base < lo) if base is not None and len(base) else None)):
+                    ids = (mask != mask.shift()).cumsum()
+                    eps = [g for _, g in mask[mask].groupby(ids[mask]) if len(g) * mins >= H["min_episode_minutes"]]
+                    minutes = int(sum(len(g) for g in eps) * mins)
+                    row[f"minutes_{side}_normal"] = minutes
+                    if not minutes:
+                        continue
+                    share = minutes / max(running_minutes, 1)
+                    b_share = float(b_mask.mean()) if b_mask is not None else None
+                    worst = live.max() if side == "above" else live.min()
+                    by = (worst - hi) if side == "above" else (lo - worst)
+                    usual = (b_share is not None and share < H["outside_vs_baseline"] * b_share)
+                    big = share > H["outside_share"] or by > 0.5 * span
+                    sev = "medium" if big and not usual else "low"
+                    longest = max(eps, key=len)
+                    text = (f"{label} was {side} its normal range {lo}-{hi} {attr.unit} for {minutes} min while "
+                            f"running ({_round(100 * share, 1)}% of running time), worst {_round(worst, 1)} "
+                            f"{attr.unit}; longest stretch {_duration(len(longest) * step)} from "
+                            f"{_fmt_time(longest.index[0])}")
+                    if b_share is not None:
+                        text += (f". In the baseline it was {side} normal {_round(100 * b_share, 1)}% of the time"
+                                 + (", so this is usual for it" if usual else ""))
+                    add(sev, f"{side} normal range", text, minutes=minutes, worst=_round(worst, 1),
+                        percent_of_running=_round(100 * share, 1), at=_fmt_time(longest.index[0]),
+                        until=_fmt_time(longest.index[-1]),
+                        baseline_percent=_round(100 * b_share, 1) if b_share is not None else None)
+            # frozen value while running
+            same = live.diff().abs().fillna(1) == 0
+            n, f0, f1 = self._longest_run(same)
+            if n * mins >= H["frozen_minutes"]:
+                add("medium", "frozen value", f"{label} did not change for {_duration(n * step)} while the equipment "
+                    f"ran ({_fmt_time(f0)} to {_fmt_time(f1)}, stuck at {_round(live[f0], 3)} {attr.unit}): "
+                    "a frozen sensor or a stale PI tag?", minutes=int(n * mins), value=_round(live[f0], 3),
+                    at=_fmt_time(f0), until=_fmt_time(f1))
+            # shift of the average from the baseline
+            if base is not None and len(base) > 60 and len(live) > 30:
+                daily = base.resample("1D").mean().dropna()
+                spread = float(daily.std()) if len(daily) > 2 else float("nan")
+                shift = live.mean() - base.mean()
+                span = (attr.normal_range[1] - attr.normal_range[0]) if attr.normal_range else abs(base.mean()) or 1
+                row["baseline_average"] = _round(base.mean())
+                row["change_from_baseline"] = _round(shift)
+                if abs(shift) > H["shift_of_span"] * span and not (spread == spread and
+                                                                     abs(shift) < H["shift_sigmas"] * spread):
+                    add("medium", "shift from baseline",
+                        f"{label} averaged {_round(live.mean(), 2)} {attr.unit} while running, "
+                        f"{'up' if shift > 0 else 'down'} {_round(abs(shift), 2)} from its baseline "
+                        f"{_round(base.mean(), 2)} {attr.unit} ({_round(100 * abs(shift) / span)}% of the normal "
+                        "span)", average=_round(live.mean(), 2), baseline_average=_round(base.mean(), 2),
+                        change=_round(shift, 2))
+            checked.append(row)
+
+        order = {"high": 0, "medium": 1, "low": 2}
+        findings.sort(key=lambda f: order[f["severity"]])
+        status = ("ABNORMAL" if any(f["severity"] == "high" for f in findings) else
+                  "WATCH" if any(f["severity"] == "medium" for f in findings) else "normal")
+        out = {"asset": a.name, "period": f"{_fmt_time(s)} to {_fmt_time(e)}",
+               "baseline": f"{_fmt_time(bs)} to {_fmt_time(s)}" if bs < s else "none (no history before)",
+               "status": status, "running_minutes": running_minutes,
+               "stops": stops.get("count", 0), "findings": findings, "signals_checked": checked}
+        if not findings:
+            out["summary"] = "no stops, nothing outside its limits, no bad or frozen data, no shift from baseline"
+        self.extra = {"findings": findings}
+        return out, []
+
     def compute(self, expression, label=None, unit=None, _values=None, _shown=None):
         try:
             value = planner.calculate(expression, _values or {})
@@ -660,6 +857,18 @@ ADVANCED_SCHEMAS = [
             "label": {"type": "string", "description": "What the number is, e.g. 'percent change in average amps'."},
             "unit": {"type": "string", "description": "Unit of the result, if any."},
         }, "required": ["expression"]}}},
+    {"type": "function", "function": {
+        "name": "asset_health",
+        "description": "Health check of ONE asset over a period: its stops and trips, every signal against its "
+                       "normal range and trip limit, missing data, frozen values, and the change from its own "
+                       "baseline (the time just before). Returns findings with a severity. For 'is anything wrong "
+                       "with compactor 2', 'check the screen'.",
+        "parameters": {"type": "object", "properties": {
+            "asset": {"type": "string", "description": "One asset, in the user's words."},
+            "start": {"type": "string", "description": "Start time, default '*-24h'. " + TIME_HELP},
+            "end": {"type": "string", "description": "End time, default '*'. " + TIME_HELP},
+            "baseline": {"type": "string", "description": "How far back to compare with, default '7d'."},
+        }, "required": ["asset"]}}},
 ]
 
 PLAN_SCHEMA = {"type": "function", "function": {

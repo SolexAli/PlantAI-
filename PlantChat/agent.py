@@ -667,14 +667,31 @@ class Agent:
                 "model": getattr(self.llm, "model", None), "mode": run["mode"], "mode_reason": run["why"],
                 "thinking": run["thinking"], "tokens": run["tokens"], "plans": run["plans"]}
 
+    def _scan(self, question, why):
+        """A health scan: split into one check per asset, explained one by one, then combined."""
+        import healthscan
+        if self.current_mode != "simple":
+            self.current_mode = "simple"
+            self.messages[0] = {"role": "system", "content": self.system_prompt()}
+        self.turn_start = len(self.messages)
+        run = {"charts": [], "trace": [], "thinking": [], "tokens": [], "plans": [], "mode": "scan", "why": why,
+               "question": question, "t0": time.time()}
+        answer = healthscan.run(self, question, run, why)
+        # the conversation keeps the question and the answer, so follow-ups ("more on compactor 2") work
+        self.messages.append({"role": "user", "content": question})
+        self.messages.append({"role": "assistant", "content": answer})
+        return self._finish(run, answer)
+
     def ask(self, question, mode=None):
         """Answer one user message. Returns {'answer', 'charts', 'trace', 'seconds', 'question', 'model', 'mode',
         'thinking', 'tokens', 'plans'}. trace is a flat list of block calls in the order they ran."""
         mode = mode or self.mode
-        if mode not in ("simple", "complex"):
+        if mode not in ("simple", "complex", "scan"):
             mode, why = planner.route(question)
         else:
             why = "set in the config" if mode == self.mode else "retry"
+        if mode == "scan":
+            return self._scan(question, why)
         if mode != self.current_mode:
             self.current_mode = mode
             self.messages[0] = {"role": "system", "content": self.system_prompt()}

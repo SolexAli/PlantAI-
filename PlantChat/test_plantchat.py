@@ -328,6 +328,18 @@ class TestStressFixes(unittest.TestCase):
         with self.assertRaises(ToolError):
             self.call("statistics", signal="compactor 1 pressure", start="*-7d", unit="kg")
 
+    def test_b72_whole_plant_still_stopped_at_period_end(self):
+        # asking while the plant is down used to crash (tz-aware end minus tz-naive text)
+        from datasource.mock_source import MockSource
+        ev = pd.read_csv(EVENTS)
+        shut = ev[ev.scenario == "planned_shutdown"].iloc[0]
+        now = (pd.Timestamp(shut.start) + pd.Timedelta("6h")).tz_convert(None)
+        tb = Toolbox(PLANT, MockSource(HERE.parent / "PlantData" / "data", now=str(now)))
+        r = tb.call("find_stops", asset="whole plant", start="*-24h", end="*")[0]
+        self.assertEqual(r["count"], 1)
+        self.assertEqual(r["last_stop"]["restarted_at"], "still stopped")
+        self.assertEqual(r["longest_event"]["stopped_at"], pd.Timestamp(shut.start).strftime("%Y-%m-%d %H:%M"))
+
     def test_b21_whole_plant_stops_match_ground_truth(self):
         ev = pd.read_csv(EVENTS)
         ev = ev[ev.scenario.isin(["plant_trip", "planned_shutdown"])]
@@ -778,6 +790,100 @@ class TestReport(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             summary = report.save(rec, d)
             self.assertEqual(summary["blocks"], ["find_stops", "event_window", "compute"])
+
+
+
+@unittest.skipUnless(EVENTS.exists(), "run PlantData/demo/simulate.py first")
+class TestHealthScan(unittest.TestCase):
+    """The health scan: open 'anything abnormal?' questions, split equipment by equipment."""
+
+    @staticmethod
+    def _tb(event_id, hours_after=2):
+        from advanced import ChainToolbox
+        from datasource.mock_source import MockSource
+        ev = pd.read_csv(EVENTS).set_index("event_id").loc[event_id]
+        now = (pd.Timestamp(ev.peak_end) + pd.Timedelta(hours=hours_after)).tz_convert(None)
+        return ChainToolbox(PLANT, MockSource(HERE.parent / "PlantData" / "data", now=str(now))), ev
+
+    def test_route(self):
+        import planner
+        for q in ("Check the plant for the last 24 hours and let me know if you find anything abnormal",
+                  "do a full health scan", "Is anything wrong with compactor 2 this week?", "How is the plant doing?",
+                  "any issues on the screen yesterday?"):
+            self.assertEqual(planner.route(q)[0], "scan", q)
+        for q in ("What is the average of compactor 1 amps?", "why did compactor 2 trip", "plot the screen load"):
+            self.assertNotEqual(planner.route(q)[0], "scan", q)
+        for f in sorted((HERE / "stress").glob("questions_r*.json")):
+            for item in json.loads(f.read_text()):
+                self.assertNotEqual(planner.route(item["q"])[0], "scan", item["q"])
+
+    def test_period(self):
+        from healthscan import scan_period, baseline_for
+        self.assertEqual(scan_period("anything abnormal?")[:2], ("*-24h", "*"))
+        self.assertEqual(scan_period("health check of the last 3 days")[:2], ("*-3d", "*"))
+        self.assertEqual(scan_period("anything unusual in the last 12 hours")[:2], ("*-12h", "*"))
+        self.assertEqual(scan_period("anything wrong last week")[:2], ("*-7d", "*"))
+        self.assertEqual(baseline_for("*-24h"), "7d")
+        self.assertEqual(baseline_for("*-30d"), "30d")
+
+    def test_trip_is_high(self):
+        tb, ev = self._tb("E003")
+        r = tb.call("asset_health", asset="compactor 1")[0]
+        self.assertEqual(r["status"], "ABNORMAL")
+        self.assertIn("trip", [f["kind"] for f in r["findings"] if f["severity"] == "high"])
+
+    def test_frozen_sensor(self):
+        tb, ev = self._tb("E027")
+        r = tb.call("asset_health", asset="compactor 1")[0]
+        frozen = [f for f in r["findings"] if f["kind"] == "frozen value"]
+        self.assertTrue(frozen and "Temperature" in frozen[0]["what"], r["findings"])
+        self.assertGreater(frozen[0]["minutes"], 6 * 60)
+
+    def test_bad_data(self):
+        tb, ev = self._tb("E002")
+        r = tb.call("asset_health", asset="screen")[0]
+        self.assertIn("bad data", [f["kind"] for f in r["findings"]])
+
+    def test_quiet_day_is_normal(self):
+        from advanced import ChainToolbox
+        tb = ChainToolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))
+        for a in PLANT.assets:
+            r = tb.call("asset_health", asset=a.name)[0]
+            self.assertNotEqual(r["status"], "ABNORMAL", (a.name, r["findings"]))
+
+    def _scan(self, event_id, llm, question="Check the plant for the last 24 hours and tell me if anything is abnormal"):
+        tb, ev = self._tb(event_id)
+        agent = Agent(llm, tb)
+        return agent, agent.ask(question)
+
+    def test_scan_splits_by_equipment_and_links_knock_ons(self):
+        class Down:
+            model = "none"
+
+            def chat(self, *a, **k):
+                raise RuntimeError("no model")
+        agent, out = self._scan("E003", Down())
+        self.assertEqual(out["mode"], "scan")
+        blocks = [s["tool"] for s in out["trace"]]
+        self.assertEqual(blocks, ["find_stops"] + ["asset_health"] * len([a for a in PLANT.assets if a.attributes]))
+        self.assertTrue(all(s["ok"] for s in out["trace"]))
+        self.assertEqual(out["plans"][0]["steps"], [s["id"] for s in out["trace"]])
+        self.assertIn("Compactor 1 (ABNORMAL)", out["answer"])
+        self.assertIn("only knock-on effects after the Compactor 1 trip", out["answer"])
+        self.assertEqual(agent.messages[-1]["content"], out["answer"])     # follow-ups keep the context
+
+    def test_scan_only_named_assets(self):
+        llm = FakeLLM([{"content": "Compactor 1 tripped on high amps.", "tool_calls": []}] * 2)
+        agent, out = self._scan("E003", llm, "anything wrong with compactor 1 today?")
+        self.assertEqual([s["tool"] for s in out["trace"]], ["asset_health"])
+
+    def test_scan_made_up_numbers_fall_back_to_findings(self):
+        llm = FakeLLM([{"content": "It peaked at 999 A.", "tool_calls": []}] * 20)
+        agent, out = self._scan("E003", llm)
+        self.assertNotIn("999", out["answer"])
+        self.assertIn("175.0 A", out["answer"])
+        # one small prompt per asset with findings of its own, then one to combine: never one per asset
+        self.assertEqual(len(llm.seen), 2)
 
 
 if __name__ == "__main__":
