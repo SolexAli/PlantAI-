@@ -286,6 +286,9 @@ class Toolbox:
             hours = len(series) * self._step_minutes(series) / 60
             out["total_over_period"] = (f"{_round(s.mean() * hours, 1)} {unit.split('/')[0].strip()} "
                                         f"(average rate x {_round(hours, 2)} h)")
+        elif unit and not (a is not None and a.states):
+            out["total_over_period"] = (f"none: {unit} is not a rate, so adding it up over time means nothing. "
+                                        "Do not give a total")
         if a is None:
             return out
         if a.states:
@@ -602,10 +605,16 @@ class Toolbox:
         table = pd.DataFrame({"AVERAGE": g.mean(), "MINIMUM": g.min(), "MAXIMUM": g.max()})
         rows = [{"from": _fmt_time(max(t, s)), "average": _round(r.AVERAGE), "minimum": _round(r.MINIMUM),
                  "maximum": _round(r.MAXIMUM)} for t, r in table.iterrows() if t < e]
+        valid_rows = [r for r in rows if r["average"] is not None and not pd.isna(r["average"])]
+        ranked = ({"highest_average": {"from": max(valid_rows, key=lambda r: r["average"])["from"],
+                                        "average": max(valid_rows, key=lambda r: r["average"])["average"]},
+                   "lowest_average": {"from": min(valid_rows, key=lambda r: r["average"])["from"],
+                                       "average": min(valid_rows, key=lambda r: r["average"])["average"]}}
+                  if valid_rows else {})
         overall = {k: whole[k] for k in ("average", "minimum", "maximum", "time_of_max", "time_of_min", "median",
                                           "total_over_period", "percent_time_in_state") if k in whole}
         out = {"signal": line.label, "unit": line.unit, "period": whole["period"],
-               "whole_period": overall, "interval": interval, "rows": rows,
+               "whole_period": overall, "interval": interval, **ranked, "rows": rows,
                "how_to_answer": "the user asked per interval: list every row (from, and the figure asked for)"}
         for k in ("running_only", "days", "unit_conversion", "note"):
             if k in whole:
@@ -616,8 +625,7 @@ class Toolbox:
         """Convert a line to another unit ('psi', 'degF', 't/d') with a fixed table. Returns a note."""
         if not unit or _unit_key(unit) == _unit_key(line.unit):
             return None
-        if (re.search(r"percent|%|time|state|for |,", str(unit), flags=re.I)
-                or (line.unit and _unit_key(line.unit) in _unit_key(unit))):
+        if re.search(r"percent|%|time|state|for |,", str(unit), flags=re.I):
             return None      # not a unit to convert to ('% of time', a list of units): nothing to do
         rule = UNIT_CONVERSIONS.get((_unit_key(line.unit), _unit_key(unit)))
         if rule is None and re.fullmatch(r"\s*(h|hr|hrs|hours?|min|mins|minutes?|days?|s|sec|seconds?)\s*", str(unit), re.I):
@@ -681,7 +689,8 @@ class Toolbox:
         if events:
             total = sum((((pd.Timestamp(x["restarted_at"]).tz_localize(s.tz) if x["restarted_at"] != "still stopped"
                            else e) - pd.Timestamp(x["stopped_at"]).tz_localize(s.tz)) for x in events), pd.Timedelta(0))
-            result["total_stopped_time"] = f"{_duration(total)} over all {len(events)} stops"
+            result["total_stopped_time"] = (f"{_duration(total)} ({_round(total.total_seconds() / 3600, 1)} h, "
+                                            f"{int(round(total.total_seconds() / 60))} min) over all {len(events)} stops")
             result["last_event"] = events[-1]
             result["longest_event"] = max(events, key=lambda x: (
                 (pd.Timestamp(x["restarted_at"]).tz_localize(s.tz) if x["restarted_at"] != "still stopped" else e)
@@ -761,10 +770,19 @@ class Toolbox:
     def current_status(self, asset, at=None, unit=None):
         a = self._asset(asset)
         t = self._time(at or "*")
+        if unit and not any(_unit_key(unit) == _unit_key(x.unit) or (_unit_key(x.unit), _unit_key(unit)) in UNIT_CONVERSIONS
+                            for x in a.attributes):
+            hint = (" Power (kW) needs voltage and power factor, which are not measured: amps are motor current, "
+                    "not power." if _unit_key(unit) in ("kw", "w", "mw", "hp", "kwh") else "")
+            raise ToolError(f"No signal of {a.name} can be given in {unit} (units here: "
+                            f"{sorted({x.unit for x in a.attributes if x.unit})}).{hint} Tell the user the value in "
+                            "its own unit and that it cannot be converted.")
         rows = []
         for attr in a.attributes:
             last_hour = self.src.interpolated_values(attr.tag, t - pd.Timedelta("1h"), t, "1min").dropna()
             row = {"attribute": attr.name, "tag": attr.tag, "unit": attr.unit}
+            if attr.trip_high is not None:
+                row["trip_limit"] = attr.trip_high
             if last_hour.empty:
                 row["value"] = None
                 row["note"] = "no good data in the last hour"

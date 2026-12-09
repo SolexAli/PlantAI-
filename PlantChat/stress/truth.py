@@ -130,6 +130,28 @@ def main():
     T["r4_14 product min week all"] = round(col("WB502.TPH", WEEK).min(), 2)
     d = col("CP301.AMPS", slice("2026-11-27", "2026-11-27 23:59")) - col("CP302.AMPS", slice("2026-11-27", "2026-11-27 23:59"))
     T["r4_15 C1-C2 2026-11-27 avg/min/max"] = (round(d.mean(), 2), round(d.min(), 2), round(d.max(), 2))
+    # round 5
+    y25 = slice("2025-01-01", "2025-12-31 23:59")
+    T["r5_01 C2 pressure 2025"] = round(col("CP302.PRES", y25).mean(), 2)
+    w = col("WB502.TPH", WEEK)
+    wd = w[w.index.dayofweek < 5]
+    T["r5_02 product tonnes weekdays last week"] = round(wd.mean() * len(wd) / 60, 1)
+    T["r5_03 screen load 2026-11-30 18:00"] = round(D.loc["2026-11-30 18:00", "DEMO.SC401.LOAD"], 2)
+    a2 = col("CP302.AMPS", y25)
+    T["r5_04 C2 stopped hours 2025"] = round((a2 <= 18).sum() / 60, 1)
+    T["r5_05 overs min Nov"] = round(col("WB501.TPH", NOV).min(), 2)
+    daily = w.resample("1D").mean().round(2)
+    T["r5_07 best day last week"] = (str(daily.idxmax().date()), daily.max())
+    T["r5_08 elevator 48h avg"] = round(col("EL101.AMPS", slice(NOW - pd.Timedelta("48h"), None)).mean(), 2)
+    g = col("CP302.GAP", WEEK)
+    T["r5_09 C2 gap % below 11 week"] = round(100 * (g < 11).mean(), 2)
+    t = col("CP302.TEMP", slice("2026-01-01", None))
+    T["r5_11 C2 temp max 2026"] = (round(t.max(), 2), str(t.idxmax()))
+    T["r5_12 elevator Fri 2026-11-27 avg mA"] = round(col("EL101.AMPS", slice("2026-11-27", "2026-11-27 23:59")).mean() * 1000, 0)
+    T["r5_13 product Oct 2026 / Oct 2025"] = (round(col("WB502.TPH", slice("2026-10-01", "2026-10-31 23:59")).mean(), 2),
+                                             round(col("WB502.TPH", slice("2025-10-01", "2025-10-31 23:59")).mean(), 2))
+    p26 = col("WB502.TPH", slice("2026-01-01", None))
+    T["r5_14 product Saturdays 2026"] = round(p26[p26.index.dayofweek == 5].mean(), 2)
     for k, v in T.items():
         print(f"{k:38} {v}")
 
