@@ -1,16 +1,17 @@
 """
 PlantChat: a local chat window over plant data.
 
-    python PlantChat/app.py                 # opens the chat in its own desktop window
+    python PlantChat/app.py                 # opens PlantChat in its own desktop window
     python PlantChat/app.py --browser       # or in the web browser instead
     python PlantChat/app.py --ask "when did compactor 2 trip?"   # one question in the terminal
-    python PlantChat/app.py --builder       # open the Plant model builder (the semantic layer)
+    python PlantChat/app.py --builder       # same window, starting in the Plant builder (the semantic layer)
     python PlantChat/app.py --plant PlantData/local/plant.yaml   # use another plant model file
 
 Settings are in config.yaml. A config.local.yaml next to it (not in git) overrides
 any of them, e.g. plant_file for the real plant model at work.
 
 The page is served by a small standard-library web server; pywebview shows it in a native window.
+One window holds every mode (Chat, Plant builder); a sidebar on the left switches between them.
 """
 
 import argparse
@@ -65,6 +66,10 @@ def build(config_path=HERE / "config.yaml", plant_file=None):
     return cfg, Agent(llm, toolbox), llm
 
 
+# the app window (sidebar + modes) and the page of each mode
+PAGES = {"/": "index.html", "/index.html": "index.html", "/chat": "chat.html", "/builder": "builder.html"}
+
+
 def _plant_module():
     import plant
     return plant
@@ -74,7 +79,6 @@ class Handler(BaseHTTPRequestHandler):
     agent = None
     llm_status = "ready"
     lock = threading.Lock()
-    open_window = staticmethod(lambda which: None)  # set in main(): opens the builder in a desktop window
 
     def log_message(self, fmt, *args):  # keep the terminal quiet
         pass
@@ -127,10 +131,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path, _, query = self.path.partition("?")
-        if path in ("/", "/index.html"):
-            self._send(200, (HERE / "static" / "index.html").read_bytes(), "text/html; charset=utf-8")
-        elif path == "/builder":
-            self._send(200, (HERE / "static" / "builder.html").read_bytes(), "text/html; charset=utf-8")
+        page = PAGES.get(path)
+        if page:
+            self._send(200, (HERE / "static" / page).read_bytes(), "text/html; charset=utf-8")
         elif path == "/api/model":
             pm = _plant_module()
             try:
@@ -179,9 +182,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
                 return
             self._send(200, {**self._model_reply(pm.load_model(path), problems), "saved": True})
-        elif self.path == "/api/open-builder":
-            Handler.open_window("builder")
-            self._send(200, {"ok": True})
         elif self.path == "/api/reset":
             with self.lock:
                 self.agent.reset()
@@ -238,7 +238,7 @@ def main():
     parser.add_argument("--ask", help="ask one question in the terminal instead of opening the window")
     parser.add_argument("--browser", action="store_true", help="open in the web browser instead of a desktop window")
     parser.add_argument("--no-window", action="store_true", help="only run the server")
-    parser.add_argument("--builder", action="store_true", help="open the Plant model builder instead of the chat")
+    parser.add_argument("--builder", action="store_true", help="start in the Plant builder instead of the chat")
     parser.add_argument("--plant", help="plant model file to use instead of plant_file in config.yaml")
     args = parser.parse_args()
 
@@ -260,9 +260,8 @@ def main():
     server, url = start_server(agent, cfg["web"]["host"], cfg["web"]["port"])
     print(f"PlantChat running at {url}  (model {llm.model}). Close the window or press Ctrl+C to stop.")
 
-    page = url + ("/builder" if args.builder else "")
+    page = url + ("/#builder" if args.builder else "/")
     if args.browser or args.no_window:
-        Handler.open_window = staticmethod(lambda which: webbrowser.open(f"{url}/{which}"))
         if args.browser:
             webbrowser.open(page)
         try:
@@ -274,24 +273,9 @@ def main():
     import webview  # pywebview: a native window around the same page (Edge WebView2 on Windows)
     win = cfg.get("window", {})
     bg = "#1a1b1e" if win.get("dark", True) else "#f7f7f5"
-    builders = []
-
-    def open_builder(_which="builder"):
-        live = [w for w in builders if w in webview.windows]
-        if live:  # already open: bring it forward
-            live[0].restore()
-            live[0].show()
-            return
-        builders.append(webview.create_window("Plant model", f"{url}/builder", width=1320, height=840,
-                                              min_size=(900, 600), background_color=bg))
-
-    Handler.open_window = staticmethod(open_builder)
-    if args.builder:
-        builders.append(webview.create_window("Plant model", page, width=1320, height=840,
-                                              min_size=(900, 600), background_color=bg))
-    else:
-        webview.create_window("PlantChat", url, width=win.get("width", 560), height=win.get("height", 820),
-                              min_size=(420, 560), on_top=win.get("on_top", False), background_color=bg)
+    webview.create_window("PlantChat", page, width=win.get("width", 1280), height=win.get("height", 820),
+                          min_size=(760, 560), on_top=win.get("on_top", False), background_color=bg,
+                          maximized=win.get("maximized", True))
     webview.start()
     server.shutdown()
 

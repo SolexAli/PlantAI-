@@ -27,8 +27,13 @@ Double-click `PlantChat\PlantChat.cmd`, or:
 .venv\Scripts\python.exe PlantChat\app.py
 ```
 
-This opens the chat in its own desktop window, light or dark to match Windows. The model
-starts loading as soon as the window opens (the dot at the top turns green when it's ready).
+This opens PlantChat in its own desktop window, light or dark to match Windows. Like the
+Claude app, it is one window with a sidebar on the left that switches between modes:
+**Chat** (Ctrl+1) and **Plant builder** (Ctrl+2). Each mode keeps its state while you switch,
+so a half-finished chat or unsaved plant model edits are still there when you come back
+(an orange dot next to Plant builder means unsaved changes). **New chat** clears the
+conversation. Ctrl+B collapses the sidebar to icons. The model starts loading as soon as
+the window opens (the dot at the bottom of the sidebar turns green when it's ready).
 `--browser` opens the same page in the web browser instead. Or ask one question in the terminal:
 
 ```powershell
@@ -43,8 +48,8 @@ The chatbot only knows the plant through one file, the plant model (`plant_file`
 `config.yaml`, the demo one is `PlantData/demo/plant.yaml`). Nothing about the plant is in
 the code. The builder edits that file:
 
-- Click the boxes icon at the top of the chat, double-click `PlantChat\PlantModel.cmd`, or run
-  `.venv\Scripts\python.exe PlantChatpp.py --builder`.
+- Click **Plant builder** in the sidebar, or double-click `PlantChat\PlantModel.cmd` (or run
+  `.venv\Scripts\python.exe PlantChat\app.py --builder`) to open the window in that mode.
 - **Equipment templates** (left): a kind of equipment (Reactor, Compactor, Gate, Screen,
   Weighbelt...) with its attributes. Each attribute has a unit, a role, a normal range, a trip
   limit, nicknames ("amps, current, draw") and a tag suffix. Role `running` marks the signal
@@ -54,7 +59,9 @@ the code. The builder edits that file:
   Under **Tags**, type the PI tag for each attribute (it autocompletes from the data source),
   or press **Fill empty** for `<tag prefix><id>.<suffix>`. Range fields left empty use the
   template's values.
-- **Links**: drag from the dot on a tile's right edge to another tile. Click a link to set
+- **Links**: drag from the dot on a tile's right edge to another tile. Links are drawn as
+  straight lines with right-angle bends; a link going back upstream (a recycle) runs
+  underneath the tiles. Click a link to set
   the stream (feed, overs, product...), the lag in minutes and whether it is a recycle.
 - **Known relationships** (click empty canvas): plain-language facts that help explain the
   data. They are sent to the model with every question, along with the material flow.
@@ -62,7 +69,7 @@ the code. The builder edits that file:
   missing tags, the same nickname on two assets (the chatbot can't tell them apart), links to
   missing assets. Errors block a save; warnings don't.
 - **Save** (Ctrl+S) writes the YAML file (the old one is kept as `.bak`). The chat uses it from
-  the next question, even when the builder runs in a separate window. Ctrl+Z undoes, Delete
+  the next question. Ctrl+Z undoes, Delete
   removes the selected tile or link, Tidy lays the tiles out left to right by flow.
 
 The file stays readable and hand-editable (templates, assets, links, notes). Files in the
@@ -103,9 +110,10 @@ code. Times use PI syntax (`*`, `*-7d`) or dates.
 | `agent.py` | The chat loop: system prompt, schema checks on every tool call, errors fed back to the model |
 | `plant.py` | Loads, checks and saves the plant model (semantic layer) and resolves names to tags |
 | `tools.py` | The function blocks and their JSON schemas |
-| `app.py`, `static/index.html` | Local web server, the desktop window (pywebview) and the chat page |
-| `static/builder.html` | The plant model builder: templates, the asset canvas with links, tags and nicknames |
-| `PlantChat.cmd`, `PlantModel.cmd` | Double-click launchers for the chat and the builder, without a console window |
+| `app.py`, `static/index.html` | Local web server, the desktop window (pywebview) and the app shell: the sidebar that switches modes |
+| `static/chat.html` | The chat mode |
+| `static/builder.html` | The Plant builder mode: templates, the asset canvas with links, tags and nicknames |
+| `PlantChat.cmd`, `PlantModel.cmd` | Double-click launchers (starting in Chat or in Plant builder), without a console window |
 | `test_plantchat.py` | Tests without the LLM: name resolution, the model file (old format, checks, save), trips vs the planted ground truth, the loop with a fake model |
 
 ## Trying another model
