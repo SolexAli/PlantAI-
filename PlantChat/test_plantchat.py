@@ -669,6 +669,35 @@ class TestReport(unittest.TestCase):
         self.assertIn("table", kinds)
         self.assertTrue(any(k == "note" and "No method description" in v for k, v in items))
 
+    def test_chained_plan_report(self):
+        import report
+        try:
+            from advanced import ChainToolbox
+        except ImportError:
+            self.skipTest("no chained blocks on this branch")
+        tb = ChainToolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))
+        plan = {"goal": "amps before each trip", "steps": [
+            {"id": "trips", "block": "find_stops", "args": {"asset": "compactor 2", "only_trips": True}},
+            {"id": "win", "block": "event_window", "args": {"signals": ["compactor 2 amps"], "times": "$trips.events",
+                                                            "before": "1h"}},
+            {"id": "pct", "block": "compute", "args": {
+                "expression": "$win.summary[0].mean_change_vs_baseline / $win.summary[0].mean_of_baseline_averages "
+                              "* 100", "label": "percent change"}}]}
+        llm = FakeLLM([{"content": "", "tool_calls": [{"name": "run_plan", "arguments": plan}]},
+                       {"content": "Amps rose before the trips.", "tool_calls": []}])
+        llm.think = False
+        out = Agent(llm, tb, mode="auto").ask("what happened to compactor 2 amps in the hour before each trip?")
+        rec = json.loads(json.dumps({k: v for k, v in out.items() if k != "charts"}, default=str))
+        rec["charts"] = out["charts"]
+        items = report.layout(rec)
+        heads = [v for k, v in items if k in ("h1", "h2")]
+        self.assertIn("Plans", heads)
+        self.assertIn("Step pct: compute", heads)
+        self.assertTrue(any(k == "note" and "uses the output of win" in v.lower() for k, v in items))
+        with tempfile.TemporaryDirectory() as d:
+            summary = report.save(rec, d)
+            self.assertEqual(summary["blocks"], ["find_stops", "event_window", "compute"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

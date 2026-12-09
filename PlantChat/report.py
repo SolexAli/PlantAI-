@@ -89,6 +89,45 @@ METHODS = {
          r"\mathrm{reciprocal}\ a+b/x$", None),
         (r"$\mathrm{RMSE} = \sqrt{\frac{1}{n}\sum (y_i-\hat{y}_i)^2}$", None),
     ],
+    "find_excursions": [
+        (None, "Every grid point where the signal is above the upper limit or below the lower limit (the normal "
+               "range from the plant model unless above/below or limit='trip' is given) is flagged. Consecutive "
+               "flagged points form one episode; episodes shorter than min_minutes are dropped. For each: start, "
+               "end, duration and the peak (furthest value from the limit)."),
+    ],
+    "event_window": [
+        (None, "For each event time t_e the signals are read from t_e - before to t_e + after (1-minute steps, "
+               "5-minute for windows over 12 h), and their statistics in that window are listed per event and "
+               "summarised over all events."),
+    ],
+    "compare_periods": [
+        (None, "The statistics block applied to each signal in each period, side by side. Differences between "
+               "periods are period minus the first period:"),
+        (r"$\Delta = \bar{x}_{\,\mathrm{period}} - \bar{x}_{\,\mathrm{first}} \qquad "
+         r"\Delta\% = 100\,\Delta\ /\ |\bar{x}_{\,\mathrm{first}}|$", None),
+    ],
+    "distribution": [
+        (None, "Histogram of the valid values in equal-width bins, and percentiles P_q: the value below which "
+               "q% of the values lie (linear interpolation between ordered values)."),
+    ],
+    "change_points": [
+        (None, "Level shifts found by binary segmentation on a grid of at most ~1500 points: the series is split "
+               "where it most reduces the squared error, and a split is kept only if the reduction beats a "
+               "penalty set from the noise, so noise is not reported as a change:"),
+        (r"$\mathrm{cost}(a,b) = \sum_{i=a}^{b-1} (x_i - \bar{x}_{a:b})^2 \qquad "
+         r"\mathrm{keep\ split\ if}\ \ \mathrm{cost}(a,b) - \mathrm{cost}(a,k) - \mathrm{cost}(k,b) > 12\,\sigma^2 \ln n$",
+         None),
+        (None, "The mean of each segment and the size of each step between segments are reported."),
+    ],
+    "rank_signals": [
+        (None, "The chosen statistic (as in the statistics block) is computed for each signal over the same "
+               "period, and the signals are sorted by it."),
+    ],
+    "compute": [
+        (None, "Plain arithmetic on numbers taken from earlier steps' results ($step.field references). The "
+               "result table shows the expression as the model wrote it, the same expression with the numbers "
+               "filled in (with_values) and the value. Check it with a calculator."),
+    ],
 }
 
 
@@ -138,23 +177,29 @@ def _formula_png(tex):
 def _defaults(block):
     """{argument: default} of a block, read from the Python function, so the report can show defaults applied."""
     try:
-        from tools import Toolbox
+        try:
+            from advanced import ChainToolbox as Toolbox
+        except ImportError:
+            from tools import Toolbox
         fn = getattr(Toolbox, block)
     except Exception:
         return {}
     return {k: p.default for k, p in inspect.signature(fn).parameters.items()
-            if k != "self" and p.default is not inspect.Parameter.empty}
+            if k != "self" and not k.startswith("_") and p.default is not inspect.Parameter.empty}
 
 
 def _block_help(block):
     try:
-        from tools import TOOL_SCHEMAS
+        from advanced import ALL_SCHEMAS as TOOL_SCHEMAS
     except Exception:
-        return ""
+        try:
+            from tools import TOOL_SCHEMAS
+        except Exception:
+            return ""
     for t in TOOL_SCHEMAS:
         if t["function"]["name"] == block:
             d = t["function"].get("description", "")
-            return re.split(r"(?<=\.)\s", d, maxsplit=1)[0]
+            return re.split(r"(?<!e\.g)(?<!i\.e)(?<=\.)\s+(?=[A-Z])", d, maxsplit=1)[0]
     return ""
 
 
@@ -168,6 +213,7 @@ def _flatten(result, prefix=""):
             rows += r
             tables += t
         elif isinstance(v, list) and v and all(isinstance(x, dict) for x in v):
+            v = [_flat_item(x) for x in v]
             cols = list(dict.fromkeys(c for x in v for c in x))
             if len(cols) > 6 and len(v) <= 4:   # a few wide items read better turned on their side
                 tables.append((key, ["Quantity"] + [f"{key} {i + 1}" for i in range(len(v))],
@@ -177,6 +223,19 @@ def _flatten(result, prefix=""):
         else:
             rows.append((key, _text(v)))
     return rows, tables
+
+
+def _flat_item(item):
+    """One list item with nested dicts spread into columns ('amps.average'); the sub-key alone if only one nests."""
+    nested = [k for k, x in item.items() if isinstance(x, dict)]
+    out = {}
+    for k, x in item.items():
+        if isinstance(x, dict):
+            for sk, sv in x.items():
+                out[sk if len(nested) == 1 and sk not in item else f"{k}.{sk}"] = sv
+        else:
+            out[k] = x
+    return out
 
 
 def _step_id(step, i):
@@ -190,6 +249,8 @@ def _summary(step):
     r = step.get("result")
     if not isinstance(r, dict):
         return _text(r)[:120]
+    if "value" in r and "expression" in r:
+        return f"{r.get('label', 'result')} = {_text(r['value'])}  ({r.get('with_values') or r['expression']})"[:140]
     for key in ("best_fit", "equation", "best_fit_line"):
         if key in r:
             return f"{key}: {r[key]}"[:140]
@@ -235,6 +296,10 @@ def reproduce_code(record):
     lines = ["# Re-run the blocks of this answer (from the PlantChat folder, with the same plant model and data):",
              "from app import build", "_, agent, _ = build()", "tb = agent.tb"]
     for i, s in enumerate(record.get("trace") or []):
+        r = s.get("result") if isinstance(s.get("result"), dict) else {}
+        if s.get("tool") == "compute" and r.get("with_values"):   # plain arithmetic: check with a calculator
+            lines.append(f"# {_step_id(s, i)}: {r['with_values']} = {r.get('value')}   ({r.get('label', '')})")
+            continue
         args = s.get("resolved_arguments") or s.get("used_arguments") or s.get("arguments") or {}
         lines.append(f"r{i + 1}, charts{i + 1} = tb.call({s.get('tool')!r}, "
                      + ", ".join(f"{k}={v!r}" for k, v in args.items()) + ")")
@@ -257,7 +322,11 @@ def layout(record):
                        ("Time taken", f"{record.get('seconds', '')} s"),
                        ("Report", record.get("id", ""))])]
     if record.get("mode"):
-        items[1][1].append(("Mode", record["mode"]))
+        items[1][1].append(("Mode", record["mode"] + (f" ({record['mode_reason']})" if record.get("mode_reason") else "")))
+    tokens = [t for t in record.get("tokens") or [] if isinstance(t, dict)]
+    if tokens:
+        items[1][1].append(("Model rounds", f"{len(tokens)} rounds, {sum(t.get('prompt') or 0 for t in tokens)} prompt "
+                                            f"+ {sum(t.get('output') or 0 for t in tokens)} output tokens"))
     items += [("h1", "Answer given"), ("box", record.get("answer", ""))]
 
     if not trace:
@@ -268,6 +337,15 @@ def layout(record):
                   ("table", ("", ["Step", "Block", "Status", "Result"],
                              [[_step_id(s, i), str(s.get("tool")), "ok" if s.get("ok", True) else "failed", _summary(s)]
                               for i, s in enumerate(trace)], [8, 18, 10, 64]))]
+    plans = [p for p in record.get("plans") or [] if isinstance(p, dict)]
+    if plans:
+        items.append(("h1", "Plans"))
+        items.append(("p", "The model planned these steps in one go; later steps use earlier results through "
+                           "$step references, filled in before each step ran."))
+        items.append(("table", ("", ["Plan", "Goal", "Steps", "Status"],
+                                [[str(p.get("id", "")), str(p.get("goal", "")), " → ".join(map(str, p.get("steps") or [])),
+                                  "ok" if p.get("ok", True) else "rejected: " + _text(p.get("problems", ""))]
+                                 for p in plans], [10, 45, 25, 20])))
     for i, s in enumerate(trace):
         sid, block = _step_id(s, i), str(s.get("tool"))
         items.append(("h2", f"Step {sid}: {block}"))
