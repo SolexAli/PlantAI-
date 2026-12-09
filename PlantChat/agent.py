@@ -173,6 +173,25 @@ _WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
 _MONTH_NAMES = ["january", "february", "march", "april", "may", "june", "july", "august", "september",
                 "october", "november", "december"]
 _NARROWER = r"week|\bday|\d{1,2}(?:st|nd|rd|th)\b|first|half|shift|hour|between|from|since|until|quarter|q[1-4]\b|\d{4}-\d{2}"
+_PLACEHOLDER = re.compile(r"\[(?:value|number|x|n|amount|time|date)\]|\{(?:value|number)\}|<value>|\bXX+\b", re.I)
+_NUM = r"(-?\d[\d,]*(?:\.\d+)?)"
+_IN_RANGE = re.compile(_NUM + r"[^.\d]*?\bwithin (?:the |its )?normal range (?:of )?" + _NUM + r"\s*\S*\s*(?:-|–|to)\s*" + _NUM,
+                       re.I)
+
+
+def range_mistakes(answer):
+    """'157.08 A, which is within the normal range of 90-125 A' -> ['157.08 is not within 90-125']."""
+    out = []
+    for v, lo, hi in _IN_RANGE.findall(answer):
+        try:
+            v, lo, hi = (float(x.replace(",", "")) for x in (v, lo, hi))
+        except ValueError:
+            continue
+        if not lo <= v <= hi:
+            out.append(f"{v:g} is not within {lo:g}-{hi:g}")
+    return out
+
+
 _RECENT = re.compile(r"\b(?:last|past)\s+(?:\d+\s+)?(?:days?|weeks?|hours?)\b|\bthis week\b|\bso far\b", re.I)
 # things the app cannot do: (pattern in the question, what to say)
 _CANNOT = [
@@ -182,6 +201,8 @@ _CANNOT = [
     (r"^\W*(?:please\s+)?(?:start|stop|restart|shut down|turn on|turn off|open|close)\b", "control equipment"),
     (r"\b(?:predict|forecast|will be|next week|next month|tomorrow)\b", "forecast future values"),
     (r"\b(?:save|export|download|print)\b", "save or export files"),
+    (r"divided\s+by\s+(?:0|zero)\b|/\s*0(?![.\d])|\bdivide\b[^.?]*\bby\s+(?:0|zero)\b",
+     "divide by zero (the result is undefined, so this shows the signal without it)"),
 ]
 
 
@@ -193,6 +214,9 @@ def _invalid_dates(text):
             pd.Timestamp(year=int(y), month=int(mo), day=int(d))
         except ValueError:
             out.append(f"{y}-{mo}-{d}")
+    for h, mi in re.findall(r"(?<![\d:])(\d{1,2}):(\d{2})(?![\d:])", text):
+        if int(h) > 23 or int(mi) > 59:
+            out.append(f"{h}:{mi}")
     pat = "|".join(_MONTH_NAMES)
     found = [(m, d, y) for m, d, y in re.findall(rf"\b({pat})\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(\d{{4}})\b", text, re.I)]
     found += [(m, d, y) for d, m, y in re.findall(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({pat}),?\s+(\d{{4}})\b", text, re.I)]
@@ -363,7 +387,7 @@ class Agent:
         finally:
             self.tb.notes = []
         for bad in _invalid_dates(question):
-            raise ToolError(f"The user's date {bad!r} does not exist. Do not use a nearby date: ask the user which "
+            raise ToolError(f"The user's date or time {bad!r} does not exist. Do not use a nearby date: ask the user which "
                             "date they mean.")
         today = self.tb.src.now().normalize()
         if re.search(r"\byesterday\b", q):
@@ -475,14 +499,25 @@ class Agent:
                         "Call the tool now, then answer the user's question in full.")})
                     continue
                 now_txt = self.tb.src.now().strftime("%Y-%m-%d %H:%M")
+                ran_period = [m["content"] for m in self.messages[1:] if m.get("role") == "tool"
+                              and m.get("tool_name") != "current_status" and not m["content"].startswith('{"error"')]
                 if (ran and not recent_checked and round_no < MAX_ROUNDS and _RECENT.search(question)
-                        and not any(now_txt in r for r in ran)):
+                        and not any(now_txt in r for r in ran_period)):
                     recent_checked = True   # "last 7 days" must include a period that ends now
                     self.messages.append({"role": "assistant", "content": answer})
                     self.messages.append({"role": "user", "content": (
                         f"CHECK (automatic, not from the user): the user asked about a recent period that ends now "
                         f"({now_txt}), but none of your tool calls covers a period ending then. 'The last 7 days' is "
                         "start '*-7d', end '*'. Call the tool again with the right period, then answer in full.")})
+                    continue
+                holes = _PLACEHOLDER.findall(answer) + range_mistakes(answer)
+                if holes and not checked and round_no < MAX_ROUNDS:
+                    checked = True
+                    self.messages.append({"role": "assistant", "content": answer})
+                    self.messages.append({"role": "user", "content": (
+                        f"CHECK (automatic, not from the user): your answer has these mistakes: {holes}. Placeholders "
+                        "must be real values from a tool (call it) or left out; a value outside a range is not "
+                        "within it. Answer the user again in full.")})
                     continue
                 if bad and not checked and round_no < MAX_ROUNDS:
                     checked = True       # one chance to fix it: call a tool, or answer without those numbers
