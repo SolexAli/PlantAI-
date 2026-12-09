@@ -332,7 +332,12 @@ class TestStressFixes(unittest.TestCase):
         ev = pd.read_csv(EVENTS)
         ev = ev[ev.scenario.isin(["plant_trip", "planned_shutdown"])]
         truth = set(pd.to_datetime(ev.start).dt.strftime("%Y-%m-%d %H:%M"))
-        r = self.call("find_stops", asset="whole circuit")
+        import tools
+        keep, tools.MAX_EVENTS = tools.MAX_EVENTS, 1000     # list them all for this check
+        try:
+            r = self.call("find_stops", asset="whole circuit")
+        finally:
+            tools.MAX_EVENTS = keep
         found = {x["stopped_at"] for x in r["events"]}
         self.assertTrue(truth <= found, sorted(truth - found))
         last = ev.sort_values("start").iloc[-1]
@@ -362,6 +367,15 @@ class TestStressFixes(unittest.TestCase):
     def test_b35_unit_that_is_not_a_unit_is_ignored(self):
         r = self.call("statistics", signal="gate 2 state", start="2025-01-01", end="2025-12-31", unit="% of time")
         self.assertIn("percent_time_in_state", r)
+
+    def test_b46_trend_unit_is_not_overwritten_by_the_chart_loop(self):
+        r = self.call("trend", signals=["product tph", "compactor 1 gap"], start="2026-11-30", end="2026-11-30")
+        self.assertEqual(len(r["statistics"]), 2)
+
+    def test_b47_running_hours(self):
+        r = self.call("statistics", signal="compactor 1 amps", start="2026-10", end="2026-10", running_only=True)
+        amps = self.data.loc["2026-10", "DEMO.CP301.AMPS"]
+        self.assertIn(f"{round((amps > 18).sum() / 60, 1)} h running", r["running_only"])
 
     def test_b22_interval_rows_are_exact(self):
         r = self.call("statistics", signal="compactor 2 temperature", start="2026-11-30 06:00",
@@ -494,6 +508,65 @@ class TestAgent(unittest.TestCase):
         from agent import unverified_numbers
         self.assertEqual(unverified_numbers("March 2031 is outside the history (2022-12-01 to 2026-12-01).",
                                             [], "", allow_question=False), [])
+
+    def _refused(self, name, args, question):
+        agent, _ = self._agent([])
+        with self.assertRaises(ToolError):
+            agent._guard(name, dict(args), question)
+
+    def test_b38_weekday_must_match(self):
+        self._refused("statistics", {"signal": "screen load", "start": "2026-11-29", "end": "2026-11-29"},
+                      "What was the average screen load last Tuesday?")
+        agent, _ = self._agent([])
+        agent._guard("statistics", {"signal": "screen load", "start": "2026-11-24", "end": "2026-11-24"},
+                     "What was the average screen load last Tuesday?")
+
+    def test_b39_whole_year_or_month_must_be_covered(self):
+        self._refused("find_stops", {"asset": "whole plant", "start": "2025-12-01", "end": "2025-12-31"},
+                      "How many times did the whole plant go down in 2025?")
+        self._refused("statistics", {"signal": "product tph", "start": "2026-11-10", "end": "2026-11-30"},
+                      "What was the average product tph in November 2026?")
+
+    def test_b40_year_only_dates_cover_the_year(self):
+        tb = Toolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))
+        r, _ = tb.call("find_stops", asset="compactor 2", start="2025", end="2025", only_trips=True)
+        self.assertEqual((r["period"], r["count"]), ("2025-01-01 00:00 to 2026-01-01 00:00", 1))
+
+    def test_b41_shift_needs_times_and_reversed_dates_are_refused(self):
+        self._refused("statistics", {"signal": "product tph", "start": "2026-11-30", "end": "2026-11-30"},
+                      "What was the average product tph during the night shift yesterday?")
+        self._refused("statistics", {"signal": "compactor 1 amps", "start": "2026-11-05", "end": "2026-11-10"},
+                      "What's the average compactor 1 amps between 2026-11-10 and 2026-11-05?")
+
+    def test_b42_trip_limit_comes_from_the_model_file(self):
+        agent, _ = self._agent([])
+        args = {"signal": "compactor 1 amps", "above": 150, "start": "2026-11-01", "end": "2026-11-30"}
+        agent._guard("statistics", args, "How many minutes was compactor 1 above its trip limit in November 2026?")
+        self.assertEqual(args["above"], 160)
+        self.assertIn("trip 160", agent.messages[0]["content"])
+
+    def test_b43_recent_period_must_end_now(self):
+        agent, llm = self._agent([
+            {"content": "", "tool_calls": [{"name": "statistics", "arguments": {
+                "signal": "product tph", "start": "*-14d", "end": "*-7d"}}]},
+            {"content": "Last 7 days 49.56 t/h.", "tool_calls": []},
+            {"content": "", "tool_calls": [{"name": "statistics", "arguments": {
+                "signal": "product tph", "start": "*-7d", "end": "*"}}]},
+            {"content": "Last 7 days 49.95 t/h, the 7 days before 49.56 t/h.", "tool_calls": []}])
+        out = agent.ask("Compare the average product tph of the last 7 days with the 7 days before that")
+        self.assertEqual(len(out["trace"]), 2)
+        self.assertIn("49.95", out["answer"])
+
+    def test_b44_cannot_and_scaling_claims(self):
+        from agent import _cannot_note, _no_scaling_claims
+        self.assertTrue(_cannot_note("Email my manager the trips", "Here are the trips").startswith("I can't send"))
+        self.assertNotIn("multiplied", _no_scaling_claims("Average 103.21 A. All values are multiplied by 10 as requested."))
+
+    def test_b45_long_stop_lists_are_cut_with_a_summary(self):
+        tb = Toolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))
+        r, _ = tb.call("find_stops", asset="compactor 2")
+        self.assertLessEqual(len(r["events"]), 12)
+        self.assertEqual(r["longest_event"]["duration"], "47.4 h")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

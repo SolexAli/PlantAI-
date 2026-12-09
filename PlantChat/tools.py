@@ -27,6 +27,7 @@ from plant import ResolveError  # noqa: E402
 
 MAX_POINTS = 1500          # points per line on a chart
 MAX_ROWS = 60              # rows of a table sent back to the LLM
+MAX_EVENTS = 12           # stop events listed in full (a long list swamps an 8B model's context)
 MAX_ANALYSIS_POINTS = 50000   # grid points per signal for correlation, regression and curve fits
 MAX_SCATTER = 4000        # dots drawn on a scatter chart
 STATS_STEP = "1min"       # statistics use every minute so no peak is missed (the history is 1-min data)
@@ -179,6 +180,17 @@ class Toolbox:
         if str(start).strip().lower() in ("all", "*-all", "everything", "beginning", "start", "first"):
             start = getattr(self.src, "data_start", None) or "*-365d"   # "all the data"
         start, end = _pi_units(start), _pi_units(end)
+        # a year or a month as the end means all of it ("in 2025": start '2025', end '2025')
+        if isinstance(start, str) and re.fullmatch(r"\s*\d{4}(-\d{2})?\s*", start):
+            start = start.strip() + ("-01" if len(start.strip()) == 7 else "-01-01")
+        if isinstance(end, str) and re.fullmatch(r"\s*\d{4}(-\d{2})?\s*", end):
+            t = end.strip()
+            try:
+                nxt = (pd.Timestamp(t + "-01-01") + pd.DateOffset(years=1)) if len(t) == 4 else \
+                      (pd.Timestamp(t + "-01") + pd.DateOffset(months=1))
+            except Exception:
+                raise ToolError(f"{end!r} is not a real month. Ask the user which period they mean.")
+            end = nxt.strftime("%Y-%m-%d 00:00")
         if isinstance(end, str) and re.fullmatch(r"\s*\d{4}-\d{2}-\d{2}\s*", end):
             # a date with no time as the end means the whole of that day ("Nov 1 to Nov 30")
             try:
@@ -462,7 +474,8 @@ class Toolbox:
         if not banded:
             step = fine      # few enough points to draw them all
         lines = [self._line(t, s, e, fine, smoothing) for t in signals]
-        conversions = [c for c in (self._convert(ln, unit) for ln in lines) if c] if unit else []
+        to_unit = unit    # 'unit' is reused below for the chart panels
+        conversions = [c for c in (self._convert(ln, to_unit) for ln in lines) if c] if to_unit else []
 
         # one panel per unit so different scales don't squash each other
         units = list(dict.fromkeys(ln.unit for ln in lines))
@@ -510,7 +523,7 @@ class Toolbox:
             "chart": "shown to the user",
             "lines_plotted": [ln.label for ln in lines],
             "data_step": _td_text(fine),
-            "statistics": [self._stats(self._exact(t, s, e, smoothing, unit)) for t in signals],
+            "statistics": [self._stats(self._exact(t, s, e, smoothing, to_unit)) for t in signals],
         }
         if conversions:
             result["unit_conversion"] = conversions
@@ -537,7 +550,9 @@ class Toolbox:
             mask, used = self._running_mask([line], s, e, grid)
             mask = mask.reindex(line.series.index).fillna(True).astype(bool)
             line.series = line.series[mask]
-            kept = (f"only the {_round(100 * mask.mean(), 1)}% of the period when {used} was running"
+            hours = len(mask) * self._step_minutes(mask) / 60
+            kept = (f"only the {_round(100 * mask.mean(), 1)}% of the period when {used} was running: "
+                    f"{_round(mask.mean() * hours, 1)} h running out of {_round(hours, 1)} h"
                     if used else "no running signal for this asset, so all data was used")
         converted = self._convert(line, unit)
         whole = {"period": f"{_fmt_time(s)} to {_fmt_time(e)}", **self._stats(line)}
@@ -635,13 +650,17 @@ class Toolbox:
                   "count": len(events)}
         if events:
             result["last_event"] = events[-1]
+            result["longest_event"] = max(events, key=lambda x: (
+                (pd.Timestamp(x["restarted_at"]).tz_localize(s.tz) if x["restarted_at"] != "still stopped" else e)
+                - pd.Timestamp(x["stopped_at"]).tz_localize(s.tz)))
             if events[-1]["restarted_at"] != "still stopped":
                 since = e - pd.Timestamp(events[-1]["restarted_at"]).tz_localize(s.tz)
                 result["running_since_last_event"] = (f"{_duration(since)} (from {events[-1]['restarted_at']} "
                                                       f"to the end of the period, {_fmt_time(e)})")
-        if len(events) > MAX_ROWS:
-            result["note"] = f"showing the last {MAX_ROWS} of {len(events)}"
-        result["events"] = events[-MAX_ROWS:]
+        if len(events) > MAX_EVENTS:
+            result["note"] = (f"only the last {MAX_EVENTS} of {len(events)} are listed; count, last_event and "
+                              "longest_event cover all of them. Ask with a shorter period to list others")
+        result["events"] = events[-MAX_EVENTS:]
         return result, []
 
     def _plant_down(self, s, e):
@@ -698,10 +717,11 @@ class Toolbox:
             result["last_stop"] = events[-1]
             longest = max(events, key=lambda x: (pd.Timestamp(x["restarted_at"]) if x["restarted_at"] != "still stopped"
                                                  else e) - pd.Timestamp(x["stopped_at"]))
-            result["longest_stop"] = longest
-        if len(events) > MAX_ROWS:
-            result["note"] = f"showing the last {MAX_ROWS} of {len(events)}"
-        result["events"] = events[-MAX_ROWS:]
+            result["longest_event"] = longest
+        if len(events) > MAX_EVENTS:
+            result["note"] = (f"only the last {MAX_EVENTS} of {len(events)} are listed; count, last_event and "
+                              "longest_event cover all of them. Ask with a shorter period to list others")
+        result["events"] = events[-MAX_EVENTS:]
         return result, []
 
     # -- block 4: current status -------------------------------------------------

@@ -78,6 +78,16 @@ def _states(raw):
     return out
 
 
+def _limits(attr):
+    """' (normal 90-125, trip 160)' for the catalog, so the model never has to guess a limit."""
+    parts = []
+    if attr.normal_range:
+        parts.append(f"normal {attr.normal_range[0]:g}-{attr.normal_range[1]:g}")
+    if attr.trip_high is not None:
+        parts.append(f"trip {attr.trip_high:g}")
+    return f" ({', '.join(parts)})" if parts else ""
+
+
 @dataclass
 class Attribute:
     name: str
@@ -476,7 +486,7 @@ class Plant:
         """Short text listing of the plant for the LLM's system prompt (names only, no data)."""
         lines = []
         for a in self.assets:
-            attrs = ", ".join(f"{x.name} [{x.unit}]" for x in a.attributes) or "no tags yet"
+            attrs = ", ".join(f"{x.name} [{x.unit}]" + _limits(x) for x in a.attributes) or "no tags yet"
             nicks = ", ".join(n for n in a.nicknames if _norm(n) != _norm(a.name))
             kind = a.type_name or a.type
             also = f"; also called: {nicks}" if nicks else ""
