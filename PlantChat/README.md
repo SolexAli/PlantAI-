@@ -142,6 +142,14 @@ circuits_dir: ../PlantData/local
 
 All circuits read from the same data source (mock or PI).
 
+### Data source (PI at work)
+
+The sidebar shows where data comes from (**PI · SERVER**, **Demo data** or **No data source**);
+click it, or press Ctrl+4, for the **Data source** page: status, a server picker, *Test
+connection*, the setup checklist, and a PI AF browser that makes a new circuit from an AF
+element. With `source: auto` (the default) PlantChat uses PI whenever the laptop reaches it and
+the demo data otherwise. See [WORK_SETUP.md](../WORK_SETUP.md).
+
 ## Function blocks (`tools.py`)
 
 | Block | What it does |
@@ -268,6 +276,7 @@ or lower `num_ctx` to 24576 in `config.local.yaml`.
 | `static/chat.html` | The chat mode |
 | `report.py`, `static/artifacts.html` | The calculation report of each answer (PDF) and the Artifacts mode that lists them |
 | `static/builder.html` | The Plant builder mode: templates, the asset canvas with links, tags and nicknames |
+| `datalink.py`, `static/datasource.html` | Which data source is in use (auto PI / demo), switching it live, and the Data source mode |
 | `PlantChat.cmd`, `PlantModel.cmd` | Double-click launchers (starting in Chat or in Plant builder), without a console window |
 | `test_chaining.py` | Tests for references, plans, compute, the router, the new blocks and the context limit |
 | `test_circuits.py` | Tests for several circuits: new/copy/delete, the remembered pick, the picker's web endpoints |

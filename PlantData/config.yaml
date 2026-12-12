@@ -1,12 +1,21 @@
 # Which data source the app uses.
-#   mock = simulated history in data/ (home)
-#   pi   = real PI server through PIconnect (work)
-source: mock
-timezone: UTC
+#   auto = PI when this PC can reach a PI server, otherwise the demo data (the default:
+#          the same folder works at home and at work, no edits)
+#   pi   = PI only: if PI can't be reached, PlantChat says so (it never falls back to demo data)
+#   mock = the simulated demo history in data/
+# Don't edit this file at work: PlantChat's Data source page (or check_pi.py --save) writes
+# this PC's own choices into config.local.yaml next to it, which is kept out of git.
+source: auto
+timezone: auto      # auto = UTC for the demo data, this PC's time zone for PI. Or e.g. Europe/London
 
 mock:
   data_dir: data
   now:            # leave empty: "now" (*) = end of the mock history
 
 pi:
-  server:         # empty = default PI server of the laptop
+  server:                   # empty = this PC's default PI server (PI System Explorer > File > Connections)
+  timeout: 10               # seconds to wait for the PI server to answer a connect
+  history_start: "*-365d"   # where "all the data" starts on PI (longer = slower the first time, then cached)
+  max_points: 50000         # values per PI call; long periods are read in pieces of this size
+  cache_dir: local/pi_cache # past months of PI data are kept here (holds plant data, out of git); empty = no disk cache
+  cache_settle: 1D          # only months that ended at least this long ago are cached
