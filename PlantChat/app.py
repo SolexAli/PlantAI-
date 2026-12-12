@@ -57,6 +57,7 @@ def build(config_path=HERE / "config.yaml", plant_file=None):
     from agent import Agent
     from datasource import get_source
     from llm import make_llm
+    from model_server import ModelServer
     from plant import Plant
     from circuits import Circuits
     from advanced import ChainToolbox as Toolbox   # the original blocks plus the chainable ones
@@ -74,7 +75,9 @@ def build(config_path=HERE / "config.yaml", plant_file=None):
     plant = Plant(plant_path)
     plant.mtime = plant_path.stat().st_mtime
     toolbox = Toolbox(plant, get_source(ds_config))
-    llm = make_llm(cfg["llm"])
+    server = ModelServer(cfg["llm"])          # the project's own model copy, or an installed Ollama
+    llm = make_llm(dict(cfg["llm"], url=server.url))
+    llm.server = server
     cfg["reports_path"] = (Path(config_path).parent / cfg.get("reports_dir", "reports")).resolve()
     cfg["circuits"] = circuits
     return cfg, Agent(llm, toolbox, mode=(cfg.get("agent") or {}).get("mode", "auto")), llm
@@ -345,10 +348,20 @@ def start_server(agent, host, port, reports=None, circuits=None):
     return server, f"http://{host}:{server.server_address[1]}"
 
 
+def start_model(llm):
+    """Start the project's own model server if that is the one in use (no-op for an installed Ollama)."""
+    server = getattr(llm, "server", None)
+    if server is not None:
+        if server.problem():
+            raise RuntimeError(server.problem())
+        server.start()
+
+
 def warm_up(llm):
-    """Load the model into GPU memory in the background so the first answer is quick."""
+    """Start the model server if needed, then load the model into memory so the first answer is quick."""
     Handler.llm_status = "loading model"
     try:
+        start_model(llm)
         llm.check()
         llm.warmup()
         Handler.llm_status = "ready"
@@ -369,6 +382,7 @@ def main():
 
     if args.ask:
         try:
+            start_model(llm)
             llm.check()
         except Exception as exc:
             print(f"WARNING: {exc}")
