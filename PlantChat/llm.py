@@ -38,7 +38,7 @@ class OllamaLLM:
             raise LLMError(f"Ollama returned {exc.code}: {exc.read().decode('utf-8', 'replace')[:300]}")
         except urllib.error.URLError as exc:
             raise LLMError(f"Cannot reach Ollama at {self.url} ({exc.reason}). "
-                           "Is Ollama running? Start it from the Start menu or run: ollama serve")
+                           "Is the model server running? Restart PlantChat, or run Setup.cmd in the project folder.")
 
     def check(self):
         """Raise LLMError with a helpful message if the server or model is missing."""
@@ -47,11 +47,11 @@ class OllamaLLM:
             with urllib.request.urlopen(req, timeout=5) as resp:
                 names = [m["name"] for m in json.loads(resp.read())["models"]]
         except Exception as exc:
-            raise LLMError(f"Cannot reach Ollama at {self.url} ({exc}). Install it from https://ollama.com "
-                           "or start it with: ollama serve")
+            raise LLMError(f"Cannot reach the model server at {self.url} ({exc}). "
+                           "Run Setup.cmd in the project folder (it sets up the model), then restart PlantChat.")
         if not any(n == self.model or n.split(":")[0] == self.model for n in names):
-            raise LLMError(f"Model {self.model!r} is not pulled yet. Run: ollama pull {self.model}  "
-                           f"(installed: {names or 'none'})")
+            raise LLMError(f"Model {self.model!r} is not set up yet. Run Setup.cmd in the project folder  "
+                           f"(found: {names or 'none'})")
 
     def warmup(self):
         """Load the model into memory now (an empty request makes Ollama load it)."""

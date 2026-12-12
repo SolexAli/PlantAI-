@@ -237,3 +237,9 @@ PlantChat/reports/
 
 # Your own builder templates (may hold site details)
 PlantChat/library.local.yaml
+
+# The AI model and its server live in the project folder but not in git (~5 GB; Setup.cmd fills them)
+/runtime/
+/models/*
+!/models/README.md
+/wheels/
