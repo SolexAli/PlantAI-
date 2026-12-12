@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data source · PlantChat</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --surface: #ffffff; --surface-2: #efeeea; --line: #e4e2dc;
+    --text: #1d1d1b; --muted: #75736d; --faint: #a3a19a;
+    --accent: #3d7bfd; --accent-soft: rgba(61,123,253,.12); --ok: #22a06b; --warn: #b88a00; --err: #d64545;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1a1b1e; --surface: #24252a; --surface-2: #2d2f35; --line: #34363d;
+      --text: #ececec; --muted: #9b9da5; --faint: #6b6e76; --accent: #6b9dff; --accent-soft: rgba(107,157,255,.14);
+      --warn: #e0b400;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+         -webkit-font-smoothing: antialiased; }
+  button, input, select { font: inherit; color: inherit; }
+  .wrap { max-width: 920px; margin: 0 auto; padding: 22px 24px 60px; }
+  h1 { font-size: 18px; margin: 0 0 2px; font-weight: 600; letter-spacing: -.01em; }
+  .sub { color: var(--muted); font-size: 13px; margin: 0 0 18px; }
+  h2 { font-size: 14px; margin: 0 0 4px; font-weight: 600; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; margin-bottom: 14px; }
+  .card p.hint { margin: 0 0 12px; font-size: 12.5px; color: var(--muted); }
+  .status { display: flex; gap: 12px; align-items: flex-start; }
+  .big { width: 12px; height: 12px; border-radius: 50%; margin-top: 6px; flex: none; background: var(--faint); }
+  .big.ok { background: var(--ok); } .big.warn, .big.busy { background: var(--warn); } .big.info { background: var(--accent); }
+  .big.error { background: var(--err); } .big.busy { animation: pulse 1.2s infinite; }
+  .status .t { font-size: 16px; font-weight: 600; }
+  .status .n { color: var(--muted); font-size: 13px; }
+  .status .e { color: var(--err); font-size: 12.5px; margin-top: 4px; white-space: pre-wrap; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 3px 14px; margin: 12px 0 0; font-size: 12.5px; }
+  dt { color: var(--muted); } dd { margin: 0; overflow-wrap: anywhere; }
+  .grid { display: grid; grid-template-columns: 150px 1fr; gap: 10px 14px; align-items: center; }
+  .grid label { color: var(--muted); font-size: 13px; }
+  .seg { justify-self: start; display: inline-flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+  .seg button { background: none; border: 0; padding: 6px 14px; cursor: pointer; color: var(--muted); }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.on { background: var(--accent-soft); color: var(--text); font-weight: 500; }
+  input[type=text], select { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; width: 100%; max-width: 420px; }
+  input:focus, select:focus { outline: none; border-color: var(--accent); }
+  .small { font-size: 12px; color: var(--faint); }
+  .row { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; align-items: center; }
+  .btn { padding: 6px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); cursor: pointer; }
+  .btn:hover { border-color: var(--accent); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn:disabled { opacity: .55; cursor: default; }
+  .msg { font-size: 12.5px; color: var(--muted); }
+  .msg.err { color: var(--err); } .msg.ok { color: var(--ok); }
+  ul.checks { list-style: none; padding: 0; margin: 10px 0 0; }
+  ul.checks li { display: grid; grid-template-columns: 22px 1fr; gap: 2px 6px; padding: 5px 0; border-top: 1px solid var(--line); font-size: 13px; }
+  ul.checks li:first-child { border-top: 0; }
+  .mk { font-weight: 700; } .mk.ok { color: var(--ok); } .mk.bad { color: var(--err); } .mk.skip { color: var(--faint); }
+  .det { color: var(--muted); font-size: 12px; grid-column: 2; overflow-wrap: anywhere; }
+  .fix { color: var(--warn); font-size: 12px; grid-column: 2; }
+  .crumbs { font-size: 13px; margin: 10px 0 8px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+  .crumbs a { color: var(--accent); cursor: pointer; text-decoration: none; }
+  .crumbs a:hover { text-decoration: underline; }
+  .afcols { display: grid; grid-template-columns: 1fr 1.3fr; gap: 14px; }
+  .list { border: 1px solid var(--line); border-radius: 10px; max-height: 340px; overflow: auto; }
+  .el { display: flex; gap: 8px; align-items: center; width: 100%; text-align: left; padding: 6px 10px; border: 0; background: none;
+        border-top: 1px solid var(--line); cursor: pointer; }
+  .el:first-child { border-top: 0; }
+  .el:hover { background: var(--surface-2); }
+  .el .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .el small { color: var(--faint); font-size: 11.5px; }
+  table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  th, td { text-align: left; padding: 4px 8px; border-top: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; border-top: 0; position: sticky; top: 0; background: var(--surface); }
+  td.tag { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; overflow-wrap: anywhere; }
+  .none { color: var(--faint); padding: 10px; font-size: 12.5px; }
+  @keyframes pulse { 50% { opacity: .35; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Data source</h1>
+  <p class="sub">Where PlantChat reads plant data: PI at work, the demo data at home. With <b>Auto</b> it picks by itself.</p>
+
+  <div class="card">
+    <div class="status"><i class="big" id="bigdot"></i>
+      <div style="flex:1;min-width:0"><div class="t" id="stitle">…</div><div class="n" id="snote"></div><div class="e" id="serr" hidden></div></div>
+      <button class="btn" id="reconnect" title="Open the data source again with the saved settings">Reconnect</button>
+    </div>
+    <dl id="sdetails"></dl>
+  </div>
+
+  <div class="card">
+    <h2>Settings</h2>
+    <p class="hint">Saved on this PC only (<span id="localfile">PlantData/config.local.yaml</span>, kept out of git). Nothing about the plant goes into the repository.</p>
+    <div class="grid">
+      <label>Use</label>
+      <div class="seg" id="mode">
+        <button data-v="auto" title="PI when this PC can reach it, otherwise the demo data">Auto</button>
+        <button data-v="pi" title="PI only; if PI can't be reached, PlantChat says so instead of showing demo data">PI only</button>
+        <button data-v="mock" title="The demo data, even on a PI laptop">Demo data</button>
+      </div>
+      <label for="server">PI server</label>
+      <div><select id="server"><option value="">This PC's default PI server</option></select>
+        <div class="small" id="serverinfo">The servers this PC knows (PI System Explorer, File &gt; Connections).</div></div>
+      <label for="tz">Time zone</label>
+      <div><input type="text" id="tz" placeholder="auto" spellcheck="false">
+        <div class="small">auto = this PC's time zone for PI, UTC for the demo data. Or a name such as Europe/London.</div></div>
+      <label for="hist">"All the data" starts</label>
+      <div><input type="text" id="hist" placeholder="*-365d" spellcheck="false">
+        <div class="small">How far back "all the data" goes on PI, e.g. *-365d, *-730d or 2023-01-01. Longer is slower the first time (then cached).</div></div>
+      <label for="tag">Test tag <span class="small">(optional)</span></label>
+      <div><input type="text" id="tag" placeholder="the first tag the server returns" spellcheck="false"></div>
+    </div>
+    <div class="row">
+      <button class="btn" id="test">Test connection</button>
+      <button class="btn primary" id="apply">Save and use</button>
+      <span class="msg" id="setmsg"></span>
+    </div>
+    <ul class="checks" id="testlist" hidden></ul>
+  </div>
+
+  <div class="card">
+    <h2>Setup checklist</h2>
+    <p class="hint">What this PC needs to read PI. <b>setup_work.cmd</b> in the PlantAI folder installs the Python parts; the AF SDK comes from IT.</p>
+    <ul class="checks" id="envlist"><li class="none">Checking…</li></ul>
+    <div class="row"><button class="btn" id="recheck">Check again</button></div>
+  </div>
+
+  <div class="card" id="afcard">
+    <h2>PI AF: start a circuit from it</h2>
+    <p class="hint">Browse the Asset Framework and make a new circuit from one element: its child elements become assets, their attributes that point at PI tags become signals.
+      Then add nicknames, ranges and links in the Plant builder.</p>
+    <div class="grid">
+      <label for="afsys">AF server</label><select id="afsys"><option value="">This PC's default AF server</option></select>
+      <label for="afdb">Database</label><select id="afdb"><option value="">Its default database</option></select>
+    </div>
+    <div class="row"><button class="btn" id="afopen">Browse</button><span class="msg" id="afmsg"></span></div>
+    <div id="afview" hidden>
+      <div class="crumbs" id="crumbs"></div>
+      <div class="afcols">
+        <div><div class="small" style="margin-bottom:4px">Child elements</div><div class="list" id="kids"></div></div>
+        <div><div class="small" style="margin-bottom:4px" id="attrhead">Attributes</div><div class="list" id="attrs"></div></div>
+      </div>
+      <div class="row" id="importrow">
+        <input type="text" id="cname" placeholder="Circuit name (default: the element's name)" style="max-width:300px">
+        <select id="depth" style="max-width:170px" title="How many levels of child elements to include">
+          <option value="1">1 level down</option><option value="2">2 levels down</option><option value="3" selected>3 levels down</option><option value="5">5 levels down</option>
+        </select>
+        <button class="btn primary" id="afimport">Make a circuit from this element</button>
+        <span class="msg" id="impmsg"></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = t => String(t ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const shell = () => { try { return parent.plantShell; } catch { return null; } };
+let mode = "auto", afServers = null, afPath = [];
+
+async function api(url, body) {
+  const r = await fetch(url, body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  let out = {};
+  try { out = await r.json(); } catch {}
+  if (!r.ok) throw new Error(out.error || `${r.status} ${r.statusText}`);
+  return out;
+}
+
+function setMode(v) { mode = v; for (const b of $("mode").children) b.classList.toggle("on", b.dataset.v === v); }
+$("mode").onclick = e => { const b = e.target.closest("button"); if (b) setMode(b.dataset.v); };
+
+const DETAIL_NAMES = {server: "PI server", server_version: "Server version", af_sdk: "AF SDK", loaded_via: "Loaded through",
+  piconnect: "PIconnect", tz: "Time zone", history_start: "All the data from", history_end: "Data up to", folder: "Folder",
+  tags: "Tags", cache: "Disk cache", mode: "Setting", since: "Opened at"};
+
+function renderStatus(out) {
+  const st = out.status || {};
+  $("bigdot").className = "big " + out.level;
+  $("stitle").textContent = out.label;
+  $("snote").textContent = out.note || "";
+  $("serr").hidden = !out.error; $("serr").style.color = out.level === "info" ? "var(--muted)" : ""; $("serr").textContent = out.error ? (st.kind === "pi" ? "" : "PI: ") + out.error : "";
+  let dl = "";
+  for (const [k, name] of Object.entries(DETAIL_NAMES)) {
+    if (st[k] !== undefined && st[k] !== null && st[k] !== "") dl += `<dt>${name}</dt><dd>${esc(st[k] === true ? "yes" : st[k] === false ? "no" : st[k])}</dd>`;
+  }
+  if (out.now) dl += `<dt>Now (data clock)</dt><dd>${esc(out.now)}</dd>`;
+  $("sdetails").innerHTML = dl;
+}
+
+let loadedSettings = false;
+async function loadStatus() {
+  try {
+    const out = await api("/api/source");
+    renderStatus(out);
+    if (!loadedSettings) {
+      const c = out.config || {};
+      setMode(c.source || "auto");
+      $("tz").value = c.timezone && c.timezone !== "auto" ? c.timezone : "";
+      $("hist").value = c.pi?.history_start || "";
+      $("localfile").textContent = c.local_file || "PlantData/config.local.yaml";
+      $("server").dataset.want = c.pi?.server || "";
+      loadedSettings = true;
+    }
+    if (out.kind === "connecting") setTimeout(loadStatus, 1500);
+  } catch (e) { $("stitle").textContent = "Server not reachable"; $("snote").textContent = e.message; }
+}
+
+function renderChecks(el, checks) {
+  el.innerHTML = checks.map(c => {
+    const mk = c.ok === true ? '<span class="mk ok">✓</span>' : c.ok === false ? '<span class="mk bad">✕</span>' : '<span class="mk skip">–</span>';
+    return `<li>${mk}<div>${esc(c.label)}</div>${c.detail ? `<div class="det">${esc(c.detail)}</div>` : ""}${c.fix ? `<div class="fix">→ ${esc(c.fix)}</div>` : ""}</li>`;
+  }).join("") || '<li class="none">Nothing to show.</li>';
+}
+
+async function loadChecks() {
+  $("envlist").innerHTML = '<li class="none">Checking…</li>';
+  try { renderChecks($("envlist"), (await api("/api/source/checks")).checks); }
+  catch (e) { $("envlist").innerHTML = `<li class="none">${esc(e.message)}</li>`; }
+}
+
+async function loadServers() {
+  try {
+    afServers = await api("/api/source/servers");
+    const pi = afServers.pi || {}, sel = $("server"), want = sel.dataset.want || "";
+    sel.innerHTML = `<option value="">This PC's default PI server${pi.default ? ` (${esc(pi.default)})` : ""}</option>` +
+      (pi.servers || []).map(n => `<option value="${esc(n)}">${esc(n)}${n === pi.default ? " (default)" : ""}</option>`).join("");
+    if (want && !(pi.servers || []).includes(want)) sel.innerHTML += `<option value="${esc(want)}">${esc(want)} (saved, not known to this PC)</option>`;
+    sel.value = want;
+    $("serverinfo").textContent = pi.error ? `Can't list servers: ${pi.error}` : `${(pi.servers || []).length} PI server(s) known to this PC.`;
+    const af = afServers.af || {};
+    $("afsys").innerHTML = `<option value="">This PC's default AF server${af.default ? ` (${esc(af.default)})` : ""}</option>` +
+      (af.systems || []).map(s => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join("");
+    fillDbs();
+    if (af.error && !(af.systems || []).length) $("afmsg").textContent = `AF is not available here: ${af.error}`;
+  } catch (e) { $("serverinfo").textContent = e.message; }
+}
+function fillDbs() {
+  const af = afServers?.af || {}, name = $("afsys").value || af.default;
+  const sys = (af.systems || []).find(s => s.name === name);
+  $("afdb").innerHTML = `<option value="">Its default database${sys?.default_db ? ` (${esc(sys.default_db)})` : ""}</option>` +
+    (sys?.databases || []).map(d => `<option value="${esc(d)}">${esc(d)}</option>`).join("");
+}
+$("afsys").onchange = fillDbs;
+
+function settings() {
+  return {source: mode, server: $("server").value, timezone: $("tz").value.trim() || "auto",
+          history_start: $("hist").value.trim(), tag: $("tag").value.trim()};
+}
+function busy(on, ...ids) { for (const id of ids) $(id).disabled = on; }
+
+$("test").onclick = async () => {
+  busy(true, "test", "apply"); $("setmsg").className = "msg"; $("setmsg").textContent = "Testing… (up to the PI timeout)";
+  $("testlist").hidden = true;
+  try {
+    const out = await api("/api/source/test", settings());
+    renderChecks($("testlist"), out.checks); $("testlist").hidden = false;
+    $("setmsg").className = "msg " + (out.ok ? "ok" : "err");
+    $("setmsg").textContent = out.ok ? "PI works with these settings. Press Save and use to switch to it." : "Not working yet, see below.";
+  } catch (e) { $("setmsg").className = "msg err"; $("setmsg").textContent = e.message; }
+  busy(false, "test", "apply");
+};
+$("apply").onclick = async () => {
+  busy(true, "test", "apply", "reconnect"); $("setmsg").className = "msg"; $("setmsg").textContent = "Saving and connecting…";
+  try {
+    const s = settings(); delete s.tag;
+    const out = await api("/api/source/apply", s);
+    renderStatus(out); loadStatus();
+    $("setmsg").className = "msg " + (out.level === "error" ? "err" : "ok");
+    $("setmsg").textContent = out.level === "error" ? "Saved, but the source could not be opened (see above)." : `Saved. Now using: ${out.label}.`;
+    shell()?.pollStatus?.(); shell()?.refreshCircuits?.();
+  } catch (e) { $("setmsg").className = "msg err"; $("setmsg").textContent = e.message; }
+  busy(false, "test", "apply", "reconnect");
+};
+$("reconnect").onclick = async () => {
+  busy(true, "reconnect"); $("stitle").textContent = "Connecting…"; $("bigdot").className = "big busy";
+  try { renderStatus(await api("/api/source/apply", {})); loadStatus(); shell()?.pollStatus?.(); }
+  catch (e) { $("snote").textContent = e.message; }
+  busy(false, "reconnect");
+};
+$("recheck").onclick = () => { loadChecks(); loadServers(); };
+
+// --- AF browser ----------------------------------------------------------------------
+async function browse(path) {
+  $("afmsg").textContent = "Reading AF…"; $("afmsg").className = "msg";
+  const q = new URLSearchParams({system: $("afsys").value, database: $("afdb").value, path: path.join("\\")});
+  try {
+    const out = await api("/api/source/af?" + q);
+    afPath = out.path; $("afview").hidden = false; $("afmsg").textContent = "";
+    let cr = `<a data-i="0">${esc(out.system)} / ${esc(out.database)}</a>`;
+    out.path.forEach((p, i) => { cr += ` <span class="small">›</span> <a data-i="${i + 1}">${esc(p)}</a>`; });
+    $("crumbs").innerHTML = cr;
+    $("kids").innerHTML = out.children.map(c => `<button class="el" data-n="${esc(c.name)}"><span class="nm">${esc(c.name)}` +
+      `${c.template ? ` <small>· ${esc(c.template)}</small>` : ""}</span>${c.has_children ? '<small>›</small>' : ""}</button>`).join("")
+      || '<div class="none">No child elements.</div>';
+    $("attrhead").textContent = out.path.length ? `Attributes of ${out.path[out.path.length - 1]} (${out.tags} with a PI tag)` : "Attributes";
+    $("attrs").innerHTML = out.attributes.length ? `<table><tr><th>Attribute</th><th>Unit</th><th>PI tag</th></tr>` +
+      out.attributes.map(a => `<tr><td>${esc(a.name)}</td><td>${esc(a.unit)}</td><td class="tag">${esc(a.tag || "–")}</td></tr>`).join("") + `</table>`
+      : `<div class="none">${out.path.length ? "No attributes." : "Pick an element on the left."}</div>`;
+    $("importrow").hidden = !out.path.length;
+  } catch (e) { $("afmsg").className = "msg err"; $("afmsg").textContent = e.message; }
+}
+$("afopen").onclick = () => browse([]);
+$("kids").onclick = e => { const b = e.target.closest(".el"); if (b) browse([...afPath, b.dataset.n]); };
+$("crumbs").onclick = e => { const a = e.target.closest("a"); if (a) browse(afPath.slice(0, +a.dataset.i)); };
+$("afimport").onclick = async () => {
+  busy(true, "afimport"); $("impmsg").className = "msg"; $("impmsg").textContent = "Reading the element tree…";
+  try {
+    const out = await api("/api/source/af/import", {system: $("afsys").value, database: $("afdb").value,
+      path: afPath.join("\\"), depth: +$("depth").value, name: $("cname").value});
+    $("impmsg").className = "msg ok";
+    $("impmsg").textContent = `Made circuit with ${out.assets} assets and ${out.signals} signals. It is now the active circuit.`;
+    const sh = shell(); sh?.circuitChanged?.(); setTimeout(() => sh?.show?.("builder"), 900);
+  } catch (e) { $("impmsg").className = "msg err"; $("impmsg").textContent = e.message; }
+  busy(false, "afimport");
+};
+
+window.onShow = () => { loadStatus(); };
+loadStatus(); loadChecks(); loadServers();
+</script>
+</body>
+</html>

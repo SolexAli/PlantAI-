@@ -63,6 +63,18 @@
   body.rail .foot { justify-content: center; padding: 12px 0 4px; }
   body.rail .foot .txt { display: none; }
 
+  /* data source: PI at work, demo data at home; click opens the Data source page */
+  .src { margin-top: auto; display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border-radius: 9px;
+         font-size: 12px; color: var(--muted); text-align: left; white-space: nowrap; }
+  .src:hover { background: var(--surface-2); color: var(--text); }
+  .src .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .src .dot.info { background: var(--accent); } .src .dot.warn { background: var(--warn); }
+  .src .dot.busy { background: var(--warn); animation: pulse 1.2s infinite; }
+  .src .dot.ok { background: var(--ok); } .src .dot.error { background: var(--err); }
+  body.rail .src { justify-content: center; padding: 10px 0; }
+  body.rail .src .lbl { display: none; }
+  .src + .foot { margin-top: 0; }
+
   /* circuit picker: which plant model the chat and builder use */
   .circ { display: flex; align-items: center; gap: 10px; width: 100%; height: 44px; padding: 0 10px; margin-bottom: 6px; border-radius: 10px;
           border: 1px solid var(--line); background: var(--surface); text-align: left; white-space: nowrap; }
@@ -119,6 +131,7 @@
   <div class="sep"></div>
   <div class="group">Modes</div>
   <div id="modes"></div>
+  <button class="src" id="src" title="Data source"><i class="dot" id="srcdot"></i><span class="lbl" id="srclbl">Data…</span></button>
   <div class="foot" id="foot"><i class="dot" id="dot"></i><div class="txt"><div id="plant">PlantChat</div><div id="status">connecting…</div></div></div>
 </nav>
 <main id="main"></main>
@@ -130,12 +143,14 @@
 const ICON = {
   chat: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/>',
   artifacts: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/><path d="M9 13h6"/><path d="M9 17h4"/>',
+  source: '<ellipse cx="12" cy="5.5" rx="7" ry="2.5"/><path d="M5 5.5v13c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-13"/><path d="M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5"/>',
   builder: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M10 6.5h6.5v7.5"/>',
 };
 const MODES = [
   {id: "chat", label: "Chat", src: "/chat", icon: ICON.chat},
   {id: "builder", label: "Plant builder", src: "/builder", icon: ICON.builder},
   {id: "artifacts", label: "Artifacts", src: "/artifacts", icon: ICON.artifacts},
+  {id: "datasource", label: "Data source", src: "/datasource", icon: ICON.source},
 ];
 const $ = id => document.getElementById(id);
 const frames = {}, buttons = {};
@@ -292,6 +307,8 @@ refreshCircuits();
 window.plantShell = {
   setUnsaved(id, on) { buttons[id]?.classList.toggle("has-unsaved", !!on); },
   refreshCircuits,
+  circuitChanged,
+  pollStatus: () => poll(),
   show,
   openArtifact(id) {             // the chat's "Calculation report" button
     show("artifacts");
@@ -300,6 +317,7 @@ window.plantShell = {
   },
 };
 
+$("src").onclick = () => show("datasource");
 $("newchat").onclick = async () => {
   show("chat");
   const f = frames.chat, reset = () => f.contentWindow.resetChat?.();
@@ -321,7 +339,9 @@ addEventListener("keydown", onKey);
 function hookKeys(f) { try { f.contentWindow.addEventListener("keydown", onKey); } catch {} }
 
 // plant and model status
+let pollTimer = null;
 async function poll() {
+  clearTimeout(pollTimer);
   try {
     const i = await (await fetch("/api/info")).json();
     const ready = i.status === "ready", loading = i.status === "loading model";
@@ -329,8 +349,13 @@ async function poll() {
     $("plant").textContent = i.plant;
     $("status").textContent = ready ? i.model : loading ? `loading ${i.model}…` : i.status;
     $("foot").title = `${i.plant} · ${i.model} · data up to ${i.now.slice(0, 16)}`;
-    setTimeout(poll, ready ? 15000 : 1500);
-  } catch { $("status").textContent = "server not reachable"; $("dot").className = "dot error"; setTimeout(poll, 3000); }
+    const s = i.source;
+    if (s) {
+      $("srcdot").className = "dot " + s.level; $("srclbl").textContent = s.label;
+      $("src").title = [s.label, s.note, s.error].filter(Boolean).join("\n") + "\nClick for the Data source page";
+    }
+    pollTimer = setTimeout(poll, ready && s?.kind !== "connecting" ? 15000 : 1500);
+  } catch { $("status").textContent = "server not reachable"; $("dot").className = "dot error"; pollTimer = setTimeout(poll, 3000); }
 }
 poll();
 

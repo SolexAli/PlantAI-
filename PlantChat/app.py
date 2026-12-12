@@ -49,13 +49,13 @@ def load_config(config_path=HERE / "config.yaml"):
     return cfg
 
 
-def build(config_path=HERE / "config.yaml", plant_file=None):
+def build(config_path=HERE / "config.yaml", plant_file=None, background=False):
     cfg = load_config(config_path)
     ds_config = (Path(config_path).parent / cfg["datasource_config"]).resolve()
     sys.path.insert(0, str(ds_config.parent))  # the folder that holds the datasource package
     sys.path.insert(0, str(HERE))
     from agent import Agent
-    from datasource import get_source
+    from datalink import DataLink
     from llm import make_llm
     from plant import Plant
     from circuits import Circuits
@@ -73,7 +73,10 @@ def build(config_path=HERE / "config.yaml", plant_file=None):
                          f"Set plant_file in config.yaml or config.local.yaml, or pass --plant.")
     plant = Plant(plant_path)
     plant.mtime = plant_path.stat().st_mtime
-    toolbox = Toolbox(plant, get_source(ds_config))
+    toolbox = Toolbox(plant, None)
+    link = DataLink(ds_config, toolbox)       # auto: PI when this PC reaches it, else the demo data
+    link.start(background)
+    cfg["datalink"] = link
     llm = make_llm(cfg["llm"])
     cfg["reports_path"] = (Path(config_path).parent / cfg.get("reports_dir", "reports")).resolve()
     cfg["circuits"] = circuits
@@ -96,7 +99,7 @@ def save_report(agent, out, question, folder):
 
 # the app window (sidebar + modes) and the page of each mode
 PAGES = {"/": "index.html", "/index.html": "index.html", "/chat": "chat.html", "/builder": "builder.html",
-         "/artifacts": "artifacts.html"}
+         "/artifacts": "artifacts.html", "/datasource": "datasource.html"}
 REPORT_TYPES = {".pdf": "application/pdf", ".html": "text/html; charset=utf-8", ".png": "image/png",
                 ".json": "application/json"}
 
@@ -109,6 +112,7 @@ def _plant_module():
 class Handler(BaseHTTPRequestHandler):
     agent = None
     circuits = None
+    link = None
     reports = HERE / "reports"
     llm_status = "ready"
     lock = threading.Lock()
@@ -197,6 +201,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, {"error": str(exc)})
                 return
             self._send(200, {"tags": tags})
+        elif path.startswith("/api/source") and self.link is not None:
+            code, out = self.link.handle_get(path, query)
+            self._send(code, out)
         elif path == "/api/circuits":
             self._send(200, self._circuits_reply())
         elif path == "/api/circuits/running":
@@ -224,6 +231,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"plant": plant.name, "model": self.agent.llm.model,
                              "circuit": self.circuits.id_of(plant.path) if self.circuits else None,
                              "now": str(self.agent.tb.src.now()), "status": self.llm_status,
+                             "source": self.link.summary() if self.link else None,
                              "examples": [{"asset": a.name, "attribute": a.primary().name}
                                           for a in plant.assets if a.primary()][:4]})
         else:
@@ -300,6 +308,40 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, {"error": f"{type(exc).__name__}: {exc}", **self._circuits_reply()})
                 return
             self._send(200, self._circuits_reply(ok=True))
+        elif self.path in ("/api/source/test", "/api/source/apply") and self.link is not None:
+            if self.link.busy:
+                self._send(409, {"error": "Still connecting, wait a moment."})
+                return
+            try:
+                if self.path.endswith("/test"):
+                    self._send(200, self.link.test(body))
+                else:
+                    self.link.busy = True
+                    try:
+                        with self.lock:     # not in the middle of an answer
+                            out = self.link.apply(body)
+                    finally:
+                        self.link.busy = False
+                    self._send(200, out)
+            except Exception as exc:
+                self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
+        elif self.path == "/api/source/af/import" and self.link is not None:
+            from datasource import af_browse   # a new circuit from a piece of PI AF
+            try:
+                parts = [p for p in (body.get("path") or "").split("\\") if p]
+                model = af_browse.to_model(body.get("system") or None, body.get("database") or None, parts,
+                                           depth=int(body.get("depth") or 3), name=(body.get("name") or "").strip() or None)
+                with self.lock:
+                    cid = self.circuits.create(model["plant"]["name"], model=model)
+                    self._switch_circuit(cid)
+            except (KeyError, ValueError) as exc:
+                self._send(400, {"error": str(exc).strip("'\"")})
+                return
+            except Exception as exc:
+                self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
+                return
+            self._send(200, {"ok": True, "circuit": cid, "assets": len(model["assets"]),
+                             "signals": sum(len(a["attributes"]) for a in model["assets"])})
         elif self.path == "/api/reset":
             with self.lock:
                 self.agent.reset()
@@ -331,10 +373,11 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
 
 
-def start_server(agent, host, port, reports=None, circuits=None):
+def start_server(agent, host, port, reports=None, circuits=None, link=None):
     """Run the web server in a background thread. Falls back to a free port if the port is busy."""
     Handler.agent = agent
     Handler.circuits = circuits
+    Handler.link = link
     if reports:
         Handler.reports = Path(reports)
     try:
@@ -365,7 +408,10 @@ def main():
     parser.add_argument("--plant", help="plant model file (circuit) to start on, instead of the last one picked")
     args = parser.parse_args()
 
-    cfg, agent, llm = build(plant_file=args.plant)
+    cfg, agent, llm = build(plant_file=args.plant, background=not args.ask)
+    status = cfg["datalink"].summary()
+    print(f"Data: {status['label']}" + (f"  ({status['note']})" if status["note"] and status["kind"] != "connecting" else "")
+          + (f"\n  PI: {status['error']}" if status["error"] and status["kind"] != "pi" else ""))
 
     if args.ask:
         try:
@@ -386,7 +432,8 @@ def main():
         return
 
     threading.Thread(target=warm_up, args=(llm,), daemon=True).start()
-    server, url = start_server(agent, cfg["web"]["host"], cfg["web"]["port"], cfg["reports_path"], cfg["circuits"])
+    server, url = start_server(agent, cfg["web"]["host"], cfg["web"]["port"], cfg["reports_path"], cfg["circuits"],
+                               cfg["datalink"])
     print(f"PlantChat running at {url}  (model {llm.model}). Close the window or press Ctrl+C to stop.")
 
     page = url + ("/#builder" if args.builder else "/")

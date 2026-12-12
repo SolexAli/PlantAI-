@@ -28,8 +28,14 @@ class MockSource(DataSource):
         # "now" for relative times like "*-7d": the end of the mock history unless given
         self._now = pd.Timestamp(now, tz=tz) if now else self.data_end + pd.Timedelta(minutes=1)
 
+    kind = "mock"
+
     def now(self):
         return self._now
+
+    def describe(self):
+        return {"kind": "mock", "folder": str(self.data_dir), "tz": str(self.tz), "tags": len(self.tags),
+                "history_start": str(self.data_start)[:16], "history_end": str(self.data_end)[:16]}
 
     def search(self, pattern="*"):
         return [t for t in self.tags if fnmatch.fnmatch(t.upper(), pattern.upper())]
