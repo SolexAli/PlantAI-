@@ -61,6 +61,15 @@ METHODS = {
         (None, "For each attribute: the last good value at the given time, and the average of the last hour "
                "of 1-minute values. Status compares the value with the normal range [lo, hi]."),
     ],
+    "duty_history": [
+        (None, "Decided by valves: a unit has the duty at time t when some path of material links from the source "
+               "reaches it with every valve on the path open (recycle links are not followed, and a path stops at "
+               "the first candidate it reaches). A valve is open when its position state is one of its open states, "
+               "or its % open is above the open limit."),
+        (r"$\mathrm{duty}_u(t) = \bigvee_{p \in P(\mathrm{src},u)}\ \bigwedge_{v \in p} \mathrm{open}_v(t)$", None),
+        (None, "Decided by a selector tag: the unit is the one mapped to the tag's value at t. Spans are runs of the "
+               "same holder on the data grid; share of time = grid points held / all grid points."),
+    ],
     "correlate": [
         (None, "On the common data grid, with stopped periods removed (running_only):"),
         (r"$r = \frac{\sum (x_i-\bar{x})(y_i-\bar{y})}{\sqrt{\sum (x_i-\bar{x})^2 \sum (y_i-\bar{y})^2}}"

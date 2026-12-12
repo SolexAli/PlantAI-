@@ -1,0 +1,367 @@
+# Plant model (the semantic layer). Edited with the Plant model builder in PlantChat;
+# hand edits are fine too. Format 2:
+#   templates: equipment types with their attributes (unit, role, normal range, nicknames)
+#   assets:    instances of a template, with main name, nicknames and a tag per attribute
+#   links:     directed material links between assets (stream, lag in minutes)
+#   duties:    switched routes: which of several units does a job, from valves or a selector tag
+#   notes:     known relationships, given to the chatbot as background
+
+format: 2
+plant:
+  name: 'Example: switched cold traps'
+  timezone: UTC
+  tag_prefix: EX.
+templates:
+- id: flame_reactor
+  name: Flame / tower reactor
+  category: Reactors
+  icon: reactor
+  nicknames: [flame reactor, tower reactor, reactor]
+  description: Two reactant streams meet and react in a flame or tower; product leaves as gas.
+  attributes:
+  - name: Reactant A Flow
+    unit: kg/h
+    role: running
+    nicknames: [feed a, solid feed]
+    tag_suffix: FT1
+  - name: Reactant B Flow
+    unit: kg/h
+    role: process
+    nicknames: [feed b, gas feed]
+    tag_suffix: FT2
+  - name: Wall Temperature
+    unit: degC
+    role: process
+    nicknames: [flame temperature, tower temperature]
+    tag_suffix: TT1
+  - name: Outlet Temperature
+    unit: degC
+    role: process
+    nicknames: [exit temperature]
+    tag_suffix: TT2
+  - name: Pressure
+    unit: mbar
+    role: process
+    tag_suffix: PT
+- id: header
+  name: Header / manifold
+  category: Vessels and separation
+  icon: header
+  nicknames: [header, manifold, distributor]
+  description: A pipe that splits or joins flows, with no measurement of its own. Use it to draw one source feeding
+    several valves.
+- id: on_off_valve
+  name: On/off valve
+  category: Valves
+  icon: valve
+  nicknames: [valve, isolation valve, block valve, xv]
+  description: Automated isolation valve, fully open or fully closed. Put it on the link it controls.
+  attributes:
+  - name: Position
+    unit: state
+    role: position
+    states:
+      0: CLOSED
+      1: OPEN
+    open_when: [OPEN]
+    nicknames: [open, closed, limit switch]
+    tag_suffix: ZS
+    description: Position feedback from the limit switches.
+  - name: Command
+    unit: state
+    role: setpoint
+    states:
+      0: CLOSE
+      1: OPEN
+    nicknames: [demand]
+    tag_suffix: XV
+    description: What the control system asks the valve to do. Differs from Position while moving or when stuck.
+- id: cold_trap
+  name: Cold trap
+  category: Heat transfer
+  icon: trap
+  nicknames: [cold trap, trap, desublimer]
+  description: Chilled vessel that freezes a component out of a gas stream; later heated to empty it. Usually several
+    in parallel, with duties that rotate (see Duties).
+  attributes:
+  - name: Mode
+    unit: state
+    role: state
+    states:
+      0: STANDBY
+      1: COOLING
+      2: HEATING
+    nicknames: [status, phase, cycle]
+    tag_suffix: YS
+    description: Where the trap is in its cycle.
+  - name: Temperature
+    unit: degC
+    role: process
+    nicknames: [trap temperature, wall temperature]
+    tag_suffix: TT
+  - name: Coolant Temperature
+    unit: degC
+    role: process
+    nicknames: [refrigerant temperature, coolant]
+    tag_suffix: TT2
+  - name: Pressure
+    unit: mbar
+    role: process
+    nicknames: [inlet pressure]
+    tag_suffix: PT
+  - name: Differential Pressure
+    unit: mbar
+    role: process
+    nicknames: [dp, blockage]
+    tag_suffix: PDT
+    description: Rises as the trap fills with solid.
+  - name: Weight
+    unit: kg
+    role: process
+    nicknames: [fill, load cell, inventory]
+    tag_suffix: WT
+    description: Load cell weight; rises while it collects, falls when emptied.
+assets:
+- id: R01
+  name: Reactor
+  template: flame_reactor
+  nicknames: [the reactor]
+  pos: [40, 660]
+  attributes:
+  - name: Reactant A Flow
+    tag: EX.R01.FT1
+  - name: Reactant B Flow
+    tag: EX.R01.FT2
+  - name: Wall Temperature
+    tag: EX.R01.TT1
+  - name: Outlet Temperature
+    tag: EX.R01.TT2
+  - name: Pressure
+    tag: EX.R01.PT
+- id: H01
+  name: Reactor outlet header
+  template: header
+  pos: [300, 670]
+- id: CU01
+  name: Clean-up line
+  template: header
+  nicknames: [cleanup, clean-up]
+  pos: [300, 760]
+- id: XV11
+  name: Trap 1 primary inlet valve
+  template: on_off_valve
+  pos: [520, 40]
+  attributes:
+  - name: Position
+    tag: EX.XV11.ZS
+  - name: Command
+    tag: EX.XV11.XV
+- id: XV12
+  name: Trap 1 secondary inlet valve
+  template: on_off_valve
+  pos: [520, 180]
+  attributes:
+  - name: Position
+    tag: EX.XV12.ZS
+  - name: Command
+    tag: EX.XV12.XV
+- id: CT01
+  name: Cold trap 1
+  template: cold_trap
+  nicknames: [trap 1, ct1]
+  pos: [740, 90]
+  attributes:
+  - name: Mode
+    tag: EX.CT01.YS
+  - name: Temperature
+    tag: EX.CT01.TT
+  - name: Coolant Temperature
+    tag: EX.CT01.TT2
+  - name: Pressure
+    tag: EX.CT01.PT
+  - name: Differential Pressure
+    tag: EX.CT01.PDT
+  - name: Weight
+    tag: EX.CT01.WT
+- id: XV21
+  name: Trap 2 primary inlet valve
+  template: on_off_valve
+  pos: [520, 330]
+  attributes:
+  - name: Position
+    tag: EX.XV21.ZS
+  - name: Command
+    tag: EX.XV21.XV
+- id: XV22
+  name: Trap 2 secondary inlet valve
+  template: on_off_valve
+  pos: [520, 470]
+  attributes:
+  - name: Position
+    tag: EX.XV22.ZS
+  - name: Command
+    tag: EX.XV22.XV
+- id: CT02
+  name: Cold trap 2
+  template: cold_trap
+  nicknames: [trap 2, ct2]
+  pos: [740, 360]
+  attributes:
+  - name: Mode
+    tag: EX.CT02.YS
+  - name: Temperature
+    tag: EX.CT02.TT
+  - name: Coolant Temperature
+    tag: EX.CT02.TT2
+  - name: Pressure
+    tag: EX.CT02.PT
+  - name: Differential Pressure
+    tag: EX.CT02.PDT
+  - name: Weight
+    tag: EX.CT02.WT
+- id: XV31
+  name: Trap 3 primary inlet valve
+  template: on_off_valve
+  pos: [520, 620]
+  attributes:
+  - name: Position
+    tag: EX.XV31.ZS
+  - name: Command
+    tag: EX.XV31.XV
+- id: XV32
+  name: Trap 3 secondary inlet valve
+  template: on_off_valve
+  pos: [520, 760]
+  attributes:
+  - name: Position
+    tag: EX.XV32.ZS
+  - name: Command
+    tag: EX.XV32.XV
+- id: CT03
+  name: Cold trap 3
+  template: cold_trap
+  nicknames: [trap 3, ct3]
+  pos: [740, 630]
+  attributes:
+  - name: Mode
+    tag: EX.CT03.YS
+  - name: Temperature
+    tag: EX.CT03.TT
+  - name: Coolant Temperature
+    tag: EX.CT03.TT2
+  - name: Pressure
+    tag: EX.CT03.PT
+  - name: Differential Pressure
+    tag: EX.CT03.PDT
+  - name: Weight
+    tag: EX.CT03.WT
+- id: XV41
+  name: Trap 4 primary inlet valve
+  template: on_off_valve
+  pos: [520, 900]
+  attributes:
+  - name: Position
+    tag: EX.XV41.ZS
+  - name: Command
+    tag: EX.XV41.XV
+- id: XV42
+  name: Trap 4 secondary inlet valve
+  template: on_off_valve
+  pos: [520, 1050]
+  attributes:
+  - name: Position
+    tag: EX.XV42.ZS
+  - name: Command
+    tag: EX.XV42.XV
+- id: CT04
+  name: Cold trap 4
+  template: cold_trap
+  nicknames: [trap 4, ct4]
+  pos: [740, 890]
+  attributes:
+  - name: Mode
+    tag: EX.CT04.YS
+  - name: Temperature
+    tag: EX.CT04.TT
+  - name: Coolant Temperature
+    tag: EX.CT04.TT2
+  - name: Pressure
+    tag: EX.CT04.PT
+  - name: Differential Pressure
+    tag: EX.CT04.PDT
+  - name: Weight
+    tag: EX.CT04.WT
+- id: XV51
+  name: Trap 5 primary inlet valve
+  template: on_off_valve
+  pos: [520, 1190]
+  attributes:
+  - name: Position
+    tag: EX.XV51.ZS
+  - name: Command
+    tag: EX.XV51.XV
+- id: XV52
+  name: Trap 5 secondary inlet valve
+  template: on_off_valve
+  pos: [520, 1340]
+  attributes:
+  - name: Position
+    tag: EX.XV52.ZS
+  - name: Command
+    tag: EX.XV52.XV
+- id: CT05
+  name: Cold trap 5
+  template: cold_trap
+  nicknames: [trap 5, ct5]
+  pos: [740, 1160]
+  attributes:
+  - name: Mode
+    tag: EX.CT05.YS
+  - name: Temperature
+    tag: EX.CT05.TT
+  - name: Coolant Temperature
+    tag: EX.CT05.TT2
+  - name: Pressure
+    tag: EX.CT05.PT
+  - name: Differential Pressure
+    tag: EX.CT05.PDT
+  - name: Weight
+    tag: EX.CT05.WT
+links:
+- {from: R01, to: H01, stream: product gas}
+- {from: H01, to: XV11, stream: product gas}
+- {from: XV11, to: CT01}
+- {from: CU01, to: XV12, stream: clean-up gas}
+- {from: XV12, to: CT01}
+- {from: H01, to: XV21, stream: product gas}
+- {from: XV21, to: CT02}
+- {from: CU01, to: XV22, stream: clean-up gas}
+- {from: XV22, to: CT02}
+- {from: H01, to: XV31, stream: product gas}
+- {from: XV31, to: CT03}
+- {from: CU01, to: XV32, stream: clean-up gas}
+- {from: XV32, to: CT03}
+- {from: H01, to: XV41, stream: product gas}
+- {from: XV41, to: CT04}
+- {from: CU01, to: XV42, stream: clean-up gas}
+- {from: XV42, to: CT04}
+- {from: H01, to: XV51, stream: product gas}
+- {from: XV51, to: CT05}
+- {from: CU01, to: XV52, stream: clean-up gas}
+- {from: XV52, to: CT05}
+duties:
+- id: primary
+  name: Primary trap
+  nicknames: [primary, primary cold trap]
+  from: R01
+  candidates: [CT01, CT02, CT03, CT04, CT05]
+  decided_by: valves
+  note: The trap that receives gas from the reactor.
+- id: secondary
+  name: Secondary trap
+  nicknames: [secondary, secondary cold trap]
+  from: CU01
+  candidates: [CT01, CT02, CT03, CT04, CT05]
+  decided_by: valves
+  note: The trap that receives gas from the clean-up line.
+notes: A made-up example of rotating duties, not a real plant. Tags EX.* do not exist in the mock data.

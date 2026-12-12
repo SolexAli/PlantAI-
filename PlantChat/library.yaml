@@ -1,0 +1,756 @@
+# Built-in equipment template library for the Plant builder.
+#
+# Generic equipment types with the attributes they usually have. Drag one onto the canvas:
+# the builder copies the template into your plant model, where you can change it freely
+# (the library itself is never changed). Your own reusable templates go in
+# library.local.yaml next to this file ("Save to my library" in the builder); that file is
+# kept out of git because it may hold site details.
+#
+# Fields are the plant model's template fields (see plant.py), plus:
+#   category:  the group it is listed under
+#   icon:      the small symbol on the tile (valve, control_valve, pump, compressor, fan,
+#              exchanger, vessel, reactor, column, trap, filter, instrument, header, conveyor, scale)
+# Tag suffixes follow ISA-5.1 letters where there is one (PT pressure transmitter, TT temperature,
+# FT flow, LT level, AT analyser, WT weight, ZS/ZT position, XV on/off valve, II motor current).
+# Normal ranges are left empty on purpose: they belong to the plant, not the type.
+# Role 'position' makes an asset a valve: material passes it only while it is open.
+
+templates:
+# ---------------------------------------------------------------- valves
+- id: on_off_valve
+  name: On/off valve
+  category: Valves
+  icon: valve
+  nicknames: [valve, isolation valve, block valve, xv]
+  description: Automated isolation valve, fully open or fully closed. Put it on the link it controls.
+  attributes:
+  - name: Position
+    unit: state
+    role: position
+    states: {0: CLOSED, 1: OPEN}
+    open_when: [OPEN]
+    nicknames: [open, closed, limit switch]
+    tag_suffix: ZS
+    description: Position feedback from the limit switches.
+  - name: Command
+    unit: state
+    role: setpoint
+    states: {0: CLOSE, 1: OPEN}
+    nicknames: [demand]
+    tag_suffix: XV
+    description: What the control system asks the valve to do. Differs from Position while moving or when stuck.
+- id: control_valve
+  name: Control valve
+  category: Valves
+  icon: control_valve
+  nicknames: [control valve, cv, regulating valve]
+  description: Modulating valve driven by a controller output (% open).
+  attributes:
+  - name: Position
+    unit: '%'
+    role: position
+    open_above: 5
+    nicknames: [opening, valve position, travel]
+    tag_suffix: ZT
+    description: Measured valve opening, 0 = closed, 100 = fully open.
+  - name: Output
+    unit: '%'
+    role: setpoint
+    nicknames: [op, controller output, demand]
+    tag_suffix: OP
+    description: Controller output sent to the valve.
+- id: manual_valve_with_switch
+  name: Manual valve with position switch
+  category: Valves
+  icon: valve
+  nicknames: [hand valve, manual valve, hv]
+  description: Hand-operated valve with a limit switch, so its position is still recorded.
+  attributes:
+  - name: Position
+    unit: state
+    role: position
+    states: {0: CLOSED, 1: OPEN}
+    open_when: [OPEN]
+    tag_suffix: ZS
+    description: Limit switch on the hand valve.
+- id: pressure_relief_valve
+  name: Pressure relief valve
+  category: Valves
+  icon: valve
+  nicknames: [relief valve, psv, safety valve]
+  description: Opens on overpressure. Usually only an upstream pressure is measured.
+  attributes:
+  - name: Upstream Pressure
+    unit: bar
+    role: process
+    nicknames: [pressure]
+    tag_suffix: PT
+    description: Pressure the valve protects against. Compare with the set pressure.
+
+# ---------------------------------------------------------------- rotating equipment
+- id: centrifugal_pump
+  name: Centrifugal pump
+  category: Pumps and compressors
+  icon: pump
+  nicknames: [pump]
+  description: Motor-driven pump.
+  attributes:
+  - name: Motor Amps
+    unit: A
+    role: running
+    nicknames: [current, draw]
+    tag_suffix: II
+    description: Motor current. Near zero when stopped; drops when the pump runs dry.
+  - name: Discharge Pressure
+    unit: bar
+    role: process
+    nicknames: [pressure, outlet pressure]
+    tag_suffix: PT
+  - name: Flow
+    unit: m3/h
+    role: process
+    nicknames: [rate, throughput]
+    tag_suffix: FT
+- id: metering_pump
+  name: Metering pump
+  category: Pumps and compressors
+  icon: pump
+  nicknames: [dosing pump, metering pump]
+  description: Positive-displacement pump that doses a set rate.
+  attributes:
+  - name: Run Status
+    unit: state
+    role: running
+    states: {0: STOPPED, 1: RUNNING}
+    nicknames: [status]
+    tag_suffix: YS
+  - name: Stroke Rate
+    unit: '%'
+    role: setpoint
+    nicknames: [speed, stroke]
+    tag_suffix: SC
+  - name: Flow
+    unit: kg/h
+    role: process
+    nicknames: [rate]
+    tag_suffix: FT
+- id: compressor
+  name: Compressor
+  category: Pumps and compressors
+  icon: compressor
+  nicknames: [compressor]
+  description: Gas compressor.
+  attributes:
+  - name: Motor Amps
+    unit: A
+    role: running
+    nicknames: [current, draw]
+    tag_suffix: II
+  - name: Suction Pressure
+    unit: bar
+    role: process
+    nicknames: [inlet pressure]
+    tag_suffix: PT1
+  - name: Discharge Pressure
+    unit: bar
+    role: process
+    nicknames: [outlet pressure]
+    tag_suffix: PT2
+  - name: Discharge Temperature
+    unit: degC
+    role: process
+    nicknames: [outlet temp]
+    tag_suffix: TT
+  - name: Vibration
+    unit: mm/s
+    role: process
+    nicknames: [vib]
+    tag_suffix: VT
+- id: vacuum_pump
+  name: Vacuum pump
+  category: Pumps and compressors
+  icon: pump
+  nicknames: [vacuum pump]
+  description: Pulls vacuum on a system.
+  attributes:
+  - name: Motor Amps
+    unit: A
+    role: running
+    nicknames: [current]
+    tag_suffix: II
+  - name: Suction Pressure
+    unit: mbar
+    role: process
+    nicknames: [vacuum, pressure]
+    tag_suffix: PT
+- id: fan_blower
+  name: Fan / blower
+  category: Pumps and compressors
+  icon: fan
+  nicknames: [fan, blower, exhauster]
+  description: Moves gas or air at low pressure rise.
+  attributes:
+  - name: Motor Amps
+    unit: A
+    role: running
+    nicknames: [current]
+    tag_suffix: II
+  - name: Speed
+    unit: '%'
+    role: setpoint
+    nicknames: [vsd, frequency]
+    tag_suffix: SC
+  - name: Differential Pressure
+    unit: mbar
+    role: process
+    nicknames: [dp, draught]
+    tag_suffix: PDT
+- id: agitator
+  name: Agitator
+  category: Pumps and compressors
+  icon: pump
+  nicknames: [agitator, mixer, stirrer]
+  description: Mixer in a vessel or reactor.
+  attributes:
+  - name: Motor Amps
+    unit: A
+    role: running
+    nicknames: [current]
+    tag_suffix: II
+  - name: Speed
+    unit: rpm
+    role: process
+    nicknames: [rpm]
+    tag_suffix: ST
+
+# ---------------------------------------------------------------- heat transfer
+- id: heat_exchanger
+  name: Heat exchanger
+  category: Heat transfer
+  icon: exchanger
+  nicknames: [exchanger, hx, cooler, heater]
+  description: Two streams exchange heat. Hot side in/out and cold side in/out.
+  attributes:
+  - name: Hot In Temperature
+    unit: degC
+    role: process
+    nicknames: [hot inlet]
+    tag_suffix: TT1
+  - name: Hot Out Temperature
+    unit: degC
+    role: process
+    nicknames: [hot outlet]
+    tag_suffix: TT2
+  - name: Cold In Temperature
+    unit: degC
+    role: process
+    nicknames: [cold inlet, coolant in]
+    tag_suffix: TT3
+  - name: Cold Out Temperature
+    unit: degC
+    role: process
+    nicknames: [cold outlet, coolant out]
+    tag_suffix: TT4
+  - name: Differential Pressure
+    unit: bar
+    role: process
+    nicknames: [dp, fouling]
+    tag_suffix: PDT
+    description: Rises as the exchanger fouls.
+- id: condenser
+  name: Condenser
+  category: Heat transfer
+  icon: exchanger
+  nicknames: [condenser]
+  description: Cools a vapour until it condenses.
+  attributes:
+  - name: Vapour In Temperature
+    unit: degC
+    role: process
+    nicknames: [inlet temp]
+    tag_suffix: TT1
+  - name: Condensate Temperature
+    unit: degC
+    role: process
+    nicknames: [outlet temp, liquid temp]
+    tag_suffix: TT2
+  - name: Coolant In Temperature
+    unit: degC
+    role: process
+    nicknames: [coolant supply]
+    tag_suffix: TT3
+  - name: Coolant Out Temperature
+    unit: degC
+    role: process
+    nicknames: [coolant return]
+    tag_suffix: TT4
+  - name: Pressure
+    unit: bar
+    role: process
+    tag_suffix: PT
+- id: cold_trap
+  name: Cold trap
+  category: Heat transfer
+  icon: trap
+  nicknames: [cold trap, trap, desublimer]
+  description: Chilled vessel that freezes a component out of a gas stream; later heated to empty it.
+    Usually several in parallel, with duties that rotate (see Duties).
+  attributes:
+  - name: Mode
+    unit: state
+    role: state
+    states: {0: STANDBY, 1: COOLING, 2: HEATING}
+    nicknames: [status, phase, cycle]
+    tag_suffix: YS
+    description: Where the trap is in its cycle.
+  - name: Temperature
+    unit: degC
+    role: process
+    nicknames: [trap temperature, wall temperature]
+    tag_suffix: TT
+  - name: Coolant Temperature
+    unit: degC
+    role: process
+    nicknames: [refrigerant temperature, coolant]
+    tag_suffix: TT2
+  - name: Pressure
+    unit: mbar
+    role: process
+    nicknames: [inlet pressure]
+    tag_suffix: PT
+  - name: Differential Pressure
+    unit: mbar
+    role: process
+    nicknames: [dp, blockage]
+    tag_suffix: PDT
+    description: Rises as the trap fills with solid.
+  - name: Weight
+    unit: kg
+    role: process
+    nicknames: [fill, load cell, inventory]
+    tag_suffix: WT
+    description: Load cell weight; rises while it collects, falls when emptied.
+- id: electric_heater
+  name: Electric heater
+  category: Heat transfer
+  icon: exchanger
+  nicknames: [heater]
+  description: Electrically heated vessel, line or gas heater.
+  attributes:
+  - name: Outlet Temperature
+    unit: degC
+    role: process
+    nicknames: [temperature]
+    tag_suffix: TT
+  - name: Power
+    unit: kW
+    role: running
+    nicknames: [load, duty]
+    tag_suffix: JT
+  - name: Temperature Setpoint
+    unit: degC
+    role: setpoint
+    nicknames: [sp]
+    tag_suffix: TC.SP
+- id: chiller
+  name: Chiller / refrigeration unit
+  category: Heat transfer
+  icon: exchanger
+  nicknames: [chiller, refrigeration unit, fridge]
+  description: Supplies cold coolant to traps or condensers.
+  attributes:
+  - name: Supply Temperature
+    unit: degC
+    role: process
+    nicknames: [coolant supply]
+    tag_suffix: TT1
+  - name: Return Temperature
+    unit: degC
+    role: process
+    nicknames: [coolant return]
+    tag_suffix: TT2
+  - name: Compressor Amps
+    unit: A
+    role: running
+    nicknames: [current]
+    tag_suffix: II
+
+# ---------------------------------------------------------------- reactors
+- id: stirred_reactor
+  name: Stirred tank reactor
+  category: Reactors
+  icon: reactor
+  nicknames: [reactor, cstr, stirred reactor]
+  description: Stirred vessel with a reaction inside.
+  attributes:
+  - name: Temperature
+    unit: degC
+    role: process
+    nicknames: [reaction temperature]
+    tag_suffix: TT
+  - name: Pressure
+    unit: bar
+    role: process
+    tag_suffix: PT
+  - name: Level
+    unit: '%'
+    role: process
+    tag_suffix: LT
+  - name: Agitator Amps
+    unit: A
+    role: running
+    nicknames: [agitator current]
+    tag_suffix: II
+- id: fixed_bed_reactor
+  name: Fixed bed reactor
+  category: Reactors
+  icon: reactor
+  nicknames: [reactor, packed bed, converter]
+  description: Gas flows through a packed bed of catalyst or solid reactant.
+  attributes:
+  - name: Inlet Temperature
+    unit: degC
+    role: process
+    tag_suffix: TT1
+  - name: Bed Temperature
+    unit: degC
+    role: process
+    nicknames: [hot spot]
+    tag_suffix: TT2
+  - name: Outlet Temperature
+    unit: degC
+    role: process
+    tag_suffix: TT3
+  - name: Differential Pressure
+    unit: mbar
+    role: process
+    nicknames: [dp, bed dp]
+    tag_suffix: PDT
+  - name: Feed Flow
+    unit: kg/h
+    role: running
+    nicknames: [feed rate, gas flow]
+    tag_suffix: FT
+- id: fluidized_bed_reactor
+  name: Fluidised bed reactor
+  category: Reactors
+  icon: reactor
+  nicknames: [reactor, fluid bed, fluidized bed]
+  description: Gas fluidises a bed of solids that react with it.
+  attributes:
+  - name: Bed Temperature
+    unit: degC
+    role: process
+    tag_suffix: TT
+  - name: Bed Differential Pressure
+    unit: mbar
+    role: process
+    nicknames: [bed dp, dp]
+    tag_suffix: PDT
+    description: Weight of the bed; falls if it de-fluidises or empties.
+  - name: Gas Flow
+    unit: kg/h
+    role: running
+    nicknames: [fluidising gas, feed gas]
+    tag_suffix: FT
+  - name: Solids Feed Rate
+    unit: kg/h
+    role: process
+    nicknames: [solids feed, screw feed]
+    tag_suffix: WT
+  - name: Pressure
+    unit: bar
+    role: process
+    tag_suffix: PT
+- id: flame_reactor
+  name: Flame / tower reactor
+  category: Reactors
+  icon: reactor
+  nicknames: [flame reactor, tower reactor, reactor]
+  description: Two reactant streams meet and react in a flame or tower; product leaves as gas.
+  attributes:
+  - name: Reactant A Flow
+    unit: kg/h
+    role: running
+    nicknames: [feed a, solid feed]
+    tag_suffix: FT1
+  - name: Reactant B Flow
+    unit: kg/h
+    role: process
+    nicknames: [feed b, gas feed]
+    tag_suffix: FT2
+  - name: Wall Temperature
+    unit: degC
+    role: process
+    nicknames: [flame temperature, tower temperature]
+    tag_suffix: TT1
+  - name: Outlet Temperature
+    unit: degC
+    role: process
+    nicknames: [exit temperature]
+    tag_suffix: TT2
+  - name: Pressure
+    unit: mbar
+    role: process
+    tag_suffix: PT
+
+# ---------------------------------------------------------------- vessels and separation
+- id: vessel_tank
+  name: Vessel / tank
+  category: Vessels and separation
+  icon: vessel
+  nicknames: [tank, vessel, drum, receiver]
+  description: Holds liquid or gas.
+  attributes:
+  - name: Level
+    unit: '%'
+    role: process
+    tag_suffix: LT
+  - name: Pressure
+    unit: bar
+    role: process
+    tag_suffix: PT
+  - name: Temperature
+    unit: degC
+    role: process
+    tag_suffix: TT
+- id: distillation_column
+  name: Column
+  category: Vessels and separation
+  icon: column
+  nicknames: [column, tower, still]
+  description: Distillation or absorption column.
+  attributes:
+  - name: Top Temperature
+    unit: degC
+    role: process
+    nicknames: [overhead temperature]
+    tag_suffix: TT1
+  - name: Bottom Temperature
+    unit: degC
+    role: process
+    nicknames: [reboiler temperature]
+    tag_suffix: TT2
+  - name: Pressure
+    unit: bar
+    role: process
+    tag_suffix: PT
+  - name: Differential Pressure
+    unit: mbar
+    role: process
+    nicknames: [dp, flooding]
+    tag_suffix: PDT
+  - name: Reflux Flow
+    unit: kg/h
+    role: running
+    nicknames: [reflux]
+    tag_suffix: FT
+- id: scrubber
+  name: Scrubber
+  category: Vessels and separation
+  icon: column
+  nicknames: [scrubber, absorber, wash tower]
+  description: Washes a component out of a gas with a circulating liquid.
+  attributes:
+  - name: Liquor Flow
+    unit: m3/h
+    role: running
+    nicknames: [circulation, wash flow]
+    tag_suffix: FT
+  - name: Differential Pressure
+    unit: mbar
+    role: process
+    nicknames: [dp]
+    tag_suffix: PDT
+  - name: Liquor Concentration
+    unit: '%'
+    role: quality
+    nicknames: [concentration, strength, ph]
+    tag_suffix: AT
+  - name: Outlet Gas Temperature
+    unit: degC
+    role: process
+    tag_suffix: TT
+- id: filter
+  name: Filter
+  category: Vessels and separation
+  icon: filter
+  nicknames: [filter, strainer, candle filter]
+  description: Catches solids; the pressure drop rises as it loads.
+  attributes:
+  - name: Differential Pressure
+    unit: mbar
+    role: process
+    nicknames: [dp, blinding]
+    tag_suffix: PDT
+    description: Rises as the filter loads; drops after a pulse or a change.
+  - name: Inlet Pressure
+    unit: bar
+    role: process
+    tag_suffix: PT
+- id: cyclone
+  name: Cyclone
+  category: Vessels and separation
+  icon: filter
+  nicknames: [cyclone, separator]
+  description: Spins solids out of a gas stream.
+  attributes:
+  - name: Differential Pressure
+    unit: mbar
+    role: process
+    nicknames: [dp]
+    tag_suffix: PDT
+- id: header
+  name: Header / manifold
+  category: Vessels and separation
+  icon: header
+  nicknames: [header, manifold, distributor]
+  description: A pipe that splits or joins flows, with no measurement of its own. Use it to draw one source
+    feeding several valves.
+  attributes: []
+
+# ---------------------------------------------------------------- solids handling
+- id: screw_feeder
+  name: Screw feeder
+  category: Solids handling
+  icon: conveyor
+  nicknames: [screw, feeder, auger]
+  description: Doses solids at a set speed.
+  attributes:
+  - name: Motor Amps
+    unit: A
+    role: running
+    nicknames: [current]
+    tag_suffix: II
+  - name: Speed
+    unit: '%'
+    role: setpoint
+    nicknames: [rpm, feed rate setpoint]
+    tag_suffix: SC
+- id: belt_conveyor
+  name: Belt conveyor
+  category: Solids handling
+  icon: conveyor
+  nicknames: [conveyor, belt]
+  description: Moves solids.
+  attributes:
+  - name: Motor Amps
+    unit: A
+    role: running
+    nicknames: [current]
+    tag_suffix: II
+- id: hopper_silo
+  name: Hopper / silo
+  category: Solids handling
+  icon: vessel
+  nicknames: [hopper, silo, bin]
+  description: Stores bulk solids.
+  attributes:
+  - name: Level
+    unit: '%'
+    role: process
+    tag_suffix: LT
+  - name: Weight
+    unit: kg
+    role: process
+    nicknames: [load cell, inventory]
+    tag_suffix: WT
+
+# ---------------------------------------------------------------- instruments
+- id: pressure_transmitter
+  name: Pressure transmitter
+  category: Instruments
+  icon: instrument
+  nicknames: [pt, pressure]
+  description: A single pressure measurement that does not belong to one piece of equipment.
+  attributes:
+  - name: Pressure
+    unit: bar
+    role: process
+    tag_suffix: PT
+- id: temperature_transmitter
+  name: Temperature transmitter
+  category: Instruments
+  icon: instrument
+  nicknames: [tt, thermocouple, temperature]
+  description: A single temperature measurement.
+  attributes:
+  - name: Temperature
+    unit: degC
+    role: process
+    tag_suffix: TT
+- id: flow_meter
+  name: Flow meter
+  category: Instruments
+  icon: instrument
+  nicknames: [ft, flowmeter, flow]
+  description: A flow measurement on a line.
+  attributes:
+  - name: Flow
+    unit: kg/h
+    role: process
+    nicknames: [rate]
+    tag_suffix: FT
+- id: level_transmitter
+  name: Level transmitter
+  category: Instruments
+  icon: instrument
+  nicknames: [lt, level]
+  description: A level measurement.
+  attributes:
+  - name: Level
+    unit: '%'
+    role: process
+    tag_suffix: LT
+- id: analyser
+  name: Analyser
+  category: Instruments
+  icon: instrument
+  nicknames: [analyzer, at, gas analyser, concentration]
+  description: Composition or concentration (gas analyser, moisture, pH).
+  attributes:
+  - name: Concentration
+    unit: '%'
+    role: quality
+    nicknames: [composition, purity]
+    tag_suffix: AT
+- id: weigh_scale
+  name: Weigh scale / load cell
+  category: Instruments
+  icon: scale
+  nicknames: [scale, load cell, weigh station, wt]
+  description: Weight of a container, cylinder or vessel.
+  attributes:
+  - name: Weight
+    unit: kg
+    role: process
+    nicknames: [mass, fill]
+    tag_suffix: WT
+- id: pid_controller
+  name: Control loop (PID)
+  category: Instruments
+  icon: instrument
+  nicknames: [controller, loop, pid]
+  description: A controller with its measurement, setpoint, output and mode.
+  attributes:
+  - name: PV
+    unit: ''
+    role: process
+    nicknames: [measurement, process value]
+    tag_suffix: PV
+  - name: SP
+    unit: ''
+    role: setpoint
+    nicknames: [setpoint, target]
+    tag_suffix: SP
+  - name: OP
+    unit: '%'
+    role: setpoint
+    nicknames: [output]
+    tag_suffix: OP
+  - name: Mode
+    unit: state
+    role: state
+    states: {0: MAN, 1: AUTO, 2: CAS}
+    nicknames: [auto, manual, cascade]
+    tag_suffix: MODE

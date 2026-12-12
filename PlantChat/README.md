@@ -76,7 +76,14 @@ the code. The builder edits that file:
 
 - Click **Plant builder** in the sidebar, or double-click `PlantChat\PlantModel.cmd` (or run
   `.venv\Scripts\python.exe PlantChat\app.py --builder`) to open the window in that mode.
-- **Equipment templates** (left): a kind of equipment (Reactor, Compactor, Gate, Screen,
+- **Template library** (top left): 35 generic equipment types to start from, grouped as
+  Valves, Pumps and compressors, Heat transfer (exchanger, condenser, cold trap, chiller),
+  Reactors, Vessels and separation, Solids handling and Instruments, each with its usual
+  attributes and ISA-5.1 style tag suffixes (PT, TT, FT, LT, ZS...). Search it, then drag one
+  onto the canvas (or press +): the template is copied into this model, where you can change
+  it. **Save to my library** on a template keeps your own for other circuits in
+  `library.local.yaml` (out of git). The built-in list is `library.yaml`.
+- **Equipment templates** ("In this model", left): a kind of equipment (Reactor, Compactor, Gate, Screen,
   Weighbelt...) with its attributes. Each attribute has a unit, a role, a normal range, a trip
   limit, nicknames ("amps, current, draw") and a tag suffix. Role `running` marks the signal
   that says whether the equipment runs; `find_stops` uses it.
@@ -89,6 +96,20 @@ the code. The builder edits that file:
   straight lines with right-angle bends; a link going back upstream (a recycle) runs
   underneath the tiles. Click a link to set
   the stream (feed, overs, product...), the lag in minutes and whether it is a recycle.
+- **Valves and duties (switched routes)**: when a flow can go to one of several units (a
+  reactor feeding one of five cold traps, with one trap "primary" and another "secondary"),
+  draw the valves: link source -> valve -> unit for each unit. A valve is any template with a
+  `position` attribute (On/off valve, Control valve in the library): material passes it only
+  while it is open (`open_when: [OPEN]` for a state, `open_above: 5` for % open). Then add a
+  **Duty** (left): its name ("Primary trap"), where the material comes from, and the units that
+  can take it. PlantChat works out from the valve positions which unit had the duty at each
+  time; the panel lists each route and its valves and highlights them on the canvas. If the
+  control system already has a "selected unit" tag, pick **Decided by: a selector tag** and
+  give the tag value for each unit instead. In the chat, `duty_history` says who had the duty
+  when, and any signal can follow a duty: "trend primary trap temperature" stitches together
+  the temperature of whichever trap was primary. `examples/switched_routes.yaml` is a small
+  made-up example (open it with `--plant`).
+- Description and note boxes grow as you type.
 - **Known relationships** (click empty canvas): plain-language facts that help explain the
   data. They are sent to the model with every question, along with the material flow.
 - **Check tags** looks every tag up in the data source. The badge at the top lists problems:
@@ -161,6 +182,7 @@ the demo data otherwise. See [WORK_SETUP.md](../WORK_SETUP.md).
 | `compare_fits(x, y, start, end, models)` | Fits linear, quadratic, cubic, logarithmic, exponential, power and reciprocal curves, ranks them by RMSE and names the simplest fit within 2% of the best |
 | `find_stops(asset, start, end, only_trips)` | Every stop of an asset from the data itself, with duration, the peak before it, whether it was a high-load trip and whether the whole circuit was down |
 | `current_status(asset, at)` | Latest value of every attribute of an asset against its normal range |
+| `duty_history(duty, start, end, at)` | For a duty (switched route): which unit had it when (spans, share of time, the unit at one time) and a Gantt chart. Decided from valve positions along the links, or from a selector tag |
 
 Any signal argument can be a formula of signals with spaces around the operators, such as
 `compactor 1 amps - compactor 2 amps` or `abs(C1 temp - C2 temp)` (+ - * / ^, brackets,
@@ -267,6 +289,9 @@ or lower `num_ctx` to 24576 in `config.local.yaml`.
 | `agent.py` | The chat loop: system prompt, schema checks on every tool call, errors fed back to the model |
 | `circuits.py` | The list of circuits (plant model files), the active one, new/delete, and "running now" per circuit |
 | `plant.py` | Loads, checks and saves the plant model (semantic layer) and resolves names to tags |
+| `routes.py` | Duties (switched routes): valve-gated paths, which unit had a duty over time, signals that follow a duty |
+| `library.py`, `library.yaml` | The builder's template library (built-in generic types plus your own in `library.local.yaml`) |
+| `examples/switched_routes.yaml` | A made-up plant showing valves and two duties (primary and secondary trap) |
 | `tools.py` | The function blocks (data, charts) and their JSON schemas |
 | `advanced.py` | The chainable blocks for complex questions and the `run_plan` schema |
 | `planner.py` | References between steps, plan checks, `compute`, shortening results, the simple/complex/scan router |
@@ -280,6 +305,7 @@ or lower `num_ctx` to 24576 in `config.local.yaml`.
 | `PlantChat.cmd`, `PlantModel.cmd` | Double-click launchers (starting in Chat or in Plant builder), without a console window |
 | `test_chaining.py` | Tests for references, plans, compute, the router, the new blocks and the context limit |
 | `test_circuits.py` | Tests for several circuits: new/copy/delete, the remembered pick, the picker's web endpoints |
+| `test_routes.py` | Tests for duties (valve paths, spans, selector tags, signals that follow a duty, checks) and the template library |
 | `test_plantchat.py` | Tests without the LLM: name resolution, the model file (old format, checks, save), trips vs the planted ground truth, the loop with a fake model |
 
 ## Trying another model

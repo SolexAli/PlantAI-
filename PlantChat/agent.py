@@ -75,6 +75,9 @@ How to answer:
 - For "when did X trip/stop" call `find_stops` (only_trips=true for trips) with no start to search all history.
   For "the whole plant / circuit down" call find_stops with asset 'whole plant'.
   "Which of A or B tripped more" = one find_stops call per asset (in the same turn), then compare the counts.
+- If the plant lists duties (switched routes): "which unit was primary on <date>" or "how often did the duty
+  change" = `duty_history` (at=<time> for one moment). "Primary <unit> temperature" in any signal follows whichever
+  unit had that duty at each time; use it as a normal signal, e.g. trend ['primary trap temperature'].
 - For one figure over a period (average, max, median, std dev, total, % of time) call `statistics` WITHOUT
   interval. Use interval only when the user wants one row per hour/day/week/month, and then list every row.
 - "How many tonnes" = the total_over_period of the t/h signal. "How long above the trip limit" =
