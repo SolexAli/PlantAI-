@@ -14,7 +14,13 @@ File format (format: 2), the same file the builder loads and saves:
     assets:     instances of a template: id, name, nicknames, location, notes, pos,
                 and per attribute the tag (plus optional overrides of the template values)
     links:      directed material links: from, to, stream, lag_min, recycle, note
+    duties:     switched routes: a job (e.g. 'primary trap') that moves between interchangeable
+                units over time, found from valve positions or from a selector tag (see routes.py)
     notes:      known relationships in plain words, given to the model as background
+
+A template may carry a category and an icon (the builder's library uses them). An
+attribute with role 'position' makes its asset a gate (a valve): material passes
+through it only while it is open (open_when: state names, or open_above: a number).
 
 The old flat format (attributes written out in full on every asset, no
 templates) still loads: migrate() turns it into format 2.
@@ -49,11 +55,12 @@ FILLER_WORDS = {"the", "a", "an", "of", "for", "on", "in", "at", "its", "value",
                 "plot", "now", "current value", "level"}
 
 # What an attribute is for. "running" marks the signal that says whether the asset is running.
-ROLES = ["running", "process", "state", "quality", "setpoint"]
+# "position" marks a valve's open/closed (or % open) signal: material passes the asset only while it is open.
+ROLES = ["running", "process", "state", "quality", "setpoint", "position"]
 
 # Fields an asset may override per attribute; everything else comes from the template.
 TEMPLATE_ATTR_FIELDS = ["name", "unit", "role", "normal_range", "trip_high", "states",
-                        "nicknames", "tag_suffix", "description"]
+                        "nicknames", "tag_suffix", "description", "open_when", "open_above"]
 
 
 def _norm(text):
@@ -99,6 +106,8 @@ class Attribute:
     states: dict = None
     role: str = ""
     nicknames: list = field(default_factory=list)
+    open_when: list = None      # position attributes: the state names that mean open
+    open_above: float = None    # position attributes without states: open above this value
 
     def keywords(self):
         words = {_norm(self.name), _norm(self.unit), _norm(self.tag.split(".")[-1])}
@@ -125,6 +134,10 @@ class Asset:
 
     def names(self):
         return {_norm(n) for n in [self.name, self.id, *self.nicknames] if n}
+
+    def position(self):
+        """The open/closed signal if this asset is a gate (a valve), else None."""
+        return next((a for a in self.attributes if a.role == "position"), None)
 
     def primary(self):
         """The attribute that best says whether the asset is running (None if no tags are assigned)."""
@@ -169,7 +182,8 @@ def migrate(raw):
     raw = copy.deepcopy(raw or {})
     if raw.get("format") == 2 or "templates" in raw:
         raw.setdefault("format", 2)
-        for key, default in (("plant", {}), ("templates", []), ("assets", []), ("links", []), ("notes", "")):
+        for key, default in (("plant", {}), ("templates", []), ("assets", []), ("links", []), ("duties", []),
+                             ("notes", "")):
             raw.setdefault(key, default)
         return raw
 
@@ -196,7 +210,8 @@ def migrate(raw):
         asset.pop("type", None)
         asset["attributes"] = new_attrs
     return {"format": 2, "plant": raw.get("plant", {}), "templates": templates,
-            "assets": raw.get("assets", []), "links": raw.get("links", []), "notes": raw.get("notes", "")}
+            "assets": raw.get("assets", []), "links": raw.get("links", []), "duties": raw.get("duties", []),
+            "notes": raw.get("notes", "")}
 
 
 def load_model(path):
@@ -279,6 +294,9 @@ def check(model, known_tags=None):
                 add("error", f"link:{i}", f"A link {end} {link.get(end)!r} points to an asset that does not exist.")
         if link.get("from") == link.get("to"):
             add("error", f"link:{i}", f"A link goes from {link.get('from')} to itself.")
+
+    import routes  # the duty checks need the path search
+    problems.extend(routes.check_duties(model, asset_ids))
     return problems
 
 
@@ -288,6 +306,7 @@ HEADER = """\
 #   templates: equipment types with their attributes (unit, role, normal range, nicknames)
 #   assets:    instances of a template, with main name, nicknames and a tag per attribute
 #   links:     directed material links between assets (stream, lag in minutes)
+#   duties:    switched routes: which of several units does a job, from valves or a selector tag
 #   notes:     known relationships, given to the chatbot as background
 """
 
@@ -345,6 +364,9 @@ def save_model(path, model):
     for x in [x for t in model.get("templates", []) for x in t.get("attributes", [])] +              [x for a in model.get("assets", []) for x in a.get("attributes", [])]:
         if x.get("states"):
             x["states"] = _states(x["states"])  # JSON from the builder turns 0: into "0":
+    for d in model.get("duties", []):
+        if d.get("values"):
+            d["values"] = _states(d["values"])
     text = HEADER + "\n" + yaml.dump(model, Dumper=_Dumper, sort_keys=False, allow_unicode=True, width=110)
     yaml.safe_load(text)  # never write a file that would not load back
     if path.exists():
@@ -377,6 +399,7 @@ class Plant:
                     description=x.get("description", "") or "", normal_range=x.get("normal_range") or None,
                     trip_high=x.get("trip_high"), states=_states(x.get("states")),
                     role=x.get("role", "") or "", nicknames=x.get("nicknames") or [],
+                    open_when=x.get("open_when") or None, open_above=x.get("open_above"),
                 )
                 for x in merged_attributes(self.model, a) if x.get("tag") and x.get("name")
             ]
@@ -387,6 +410,8 @@ class Plant:
                 location=a.get("location", "") or "", notes=a.get("notes", "") or ""))
         by_id = {a.id: a for a in self.assets}
         self.links = [l for l in self.model.get("links", []) if l.get("from") in by_id and l.get("to") in by_id]
+        import routes
+        self.duties = routes.load_duties(self.model.get("duties") or [], by_id)
 
     # -- lookup ----------------------------------------------------------------
     def assets_in(self, text, by_type=True):
@@ -502,6 +527,18 @@ class Plant:
                                               "recycle" if l.get("recycle") else "") if x)
                 flow.append(f"{name[l['from']]} -> {name[l['to']]}" + (f" ({extra})" if extra else ""))
             lines.append("Material flow: " + "; ".join(flow) + ".")
+        if self.duties:
+            name = {a.id: a.name for a in self.assets}
+            rows = []
+            for d in self.duties:
+                how = "from valve positions" if d.decided_by == "valves" else f"from the selector tag {d.tag}"
+                src = f"{name.get(d.source, d.source)} feeds " if d.source else ""
+                nick = f" (also: {', '.join(d.nicknames)})" if d.nicknames else ""
+                rows.append(f"  {d.name}{nick}: {src}one of {', '.join(name[c] for c in d.candidates)}; which one "
+                            f"changes over time, found {how}.")
+            lines.append("Duties (switched routes). Use duty_history for which unit had the duty when; put the duty "
+                         "name in a signal ('" + self.duties[0].name.lower() + " <attribute>') to follow whichever unit "
+                         "had it:\n" + "\n".join(rows))
         if self.notes:
             lines.append("Known relationships:\n" + "\n".join(f"  {n}" for n in self.notes.splitlines() if n.strip()))
         return "\n".join(lines)

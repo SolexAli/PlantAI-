@@ -234,3 +234,6 @@ PlantChat/try_chains_results*.json
 
 # Calculation reports (hold plant data)
 PlantChat/reports/
+
+# Your own builder templates (may hold site details)
+PlantChat/library.local.yaml

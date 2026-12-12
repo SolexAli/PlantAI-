@@ -21,6 +21,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 import analysis as an  # noqa: E402
+import routes  # noqa: E402
 from analysis import AnalysisError  # noqa: E402
 from datasource import parse_time  # noqa: E402
 from plant import ResolveError  # noqa: E402
@@ -368,8 +369,12 @@ class Toolbox:
             expr = an.parse_expression(str(text))
         except AnalysisError as exc:
             raise ToolError(str(exc))
-        sigs = {}
+        sigs, virt = {}, {}
         for name in expr.names:
+            hit = routes.find_duty(self.plant, name)
+            if hit:       # 'primary trap pressure': follow whichever unit had the duty
+                sigs[name], virt[name] = self._duty_signal(hit, name, s, e, step)
+                continue
             parts = [p_.strip() for p_ in name.split("-")]
             if len(parts) == 2 and all(parts):   # 'c1 amps-c2 amps': a difference written without spaces?
                 try:
@@ -384,7 +389,8 @@ class Toolbox:
             except ResolveError as exc:
                 hint = "" if expr.is_single else f" (in the formula {text!r}; put spaces around + - * /)"
                 raise ToolError(str(exc) + hint)
-        values = {n: self.src.interpolated_values(sig.tag, s, e, step) for n, sig in sigs.items()}
+        values = {n: virt[n] if n in virt else self.src.interpolated_values(sig.tag, s, e, step)
+                  for n, sig in sigs.items()}
         signals = list({sig.tag: sig for sig in sigs.values()}.values())
         if expr.is_single:
             sig = sigs[expr.names[0]]
@@ -426,6 +432,33 @@ class Toolbox:
                 line.attribute = None if line.attribute is None or line.attribute.states else line.attribute
         line.series.name = line.label
         return line
+
+    def _duty_signal(self, hit, name, s, e, step):
+        """A signal that follows a duty: the attribute of whichever unit had it at each time."""
+        duty, said = hit
+        rest = re.sub(rf"(?<![\w]){re.escape(said)}(?![\w])", " ", str(name).lower()).strip()
+        try:
+            series, used, attr, df = routes.follow(self.plant, self.src, duty, rest, s, e, step)
+        except ResolveError as exc:
+            raise ToolError(f"{name!r} follows the duty {duty.name}: {exc}")
+        except ValueError as exc:
+            raise ToolError(str(exc))
+        names = {a.id: a.name for a in self.plant.assets}
+        share = df.mean()
+        self.notes.append(f"{name!r} follows the duty {duty.name}: at each time it is the {attr.name} of the unit "
+                          "that had the duty (" + ", ".join(f"{names[c]} {_round(100 * share[c], 1)}% of the time"
+                                                            for c in df.columns if share[c] > 0) + ")")
+        both = int((df.sum(axis=1) > 1).sum())
+        if both:
+            self.notes.append(f"for {_round(100 * both / max(len(df), 1), 1)}% of the time more than one unit had "
+                              f"the duty {duty.name}; then the value of the first of them is used")
+        import dataclasses
+        attr = dataclasses.replace(attr, tag=" | ".join(u.tag for u in used))
+        label = f"{duty.name} {attr.name}"
+        pseudo = type("DutyAsset", (), {"id": f"duty:{duty.id}", "name": duty.name})()
+        sig = type("DutySignal", (), {"asset": pseudo, "attribute": attr, "label": label,
+                                      "tag": " | ".join(u.tag for u in used)})()
+        return sig, series
 
     def _running_mask(self, lines, s, e, step):
         """True where every asset behind these lines is running (stopped periods distort correlations)."""
@@ -823,6 +856,77 @@ class Toolbox:
             rows.append(row)
         return {"asset": a.name, "time": _fmt_time(t), "values": rows}, []
 
+    # -- block: switched routes (duties) ----------------------------------------------
+    def duty_history(self, duty, start=None, end=None, at=None):
+        """Which unit had a duty (e.g. the primary trap) when: spans, share of time, and the holder at a time."""
+        duties = getattr(self.plant, "duties", []) or []
+        if not duties:
+            raise ToolError("The plant model has no duties (switched routes). Tell the user to add one in the "
+                            "Plant builder.")
+        hit = routes.find_duty(self.plant, duty)
+        if not hit:
+            raise ToolError(f"No duty matches {duty!r}. Duties: {[d.name for d in duties]}.")
+        d = hit[0]
+        names = {a.id: a.name for a in self.plant.assets}
+        if at and not start:
+            t = self._time(at)
+            s, e = max(t - pd.Timedelta("1D"), getattr(self.src, "data_start", None) or t - pd.Timedelta("1D")), \
+                min(t + pd.Timedelta("1D"), self.src.now())
+        else:
+            s, e = self._times(start, end, "*-30d")
+        step = pd.Timedelta(_pick_interval(s, e, MAX_ANALYSIS_POINTS))
+        if step < pd.Timedelta("1min"):
+            step = pd.Timedelta("1min")
+        try:
+            df, how = routes.activity(self.plant, self.src, d, s, e, step)
+        except ValueError as exc:
+            raise ToolError(str(exc))
+        if len(df) > 1:        # the grid includes the end time itself, which belongs to the next period
+            df = df[df.index < e]
+        labels = routes.holder(df, names)
+        sp = routes.spans(labels, e)
+        result = {"duty": d.name, "candidates": [names[c] for c in d.candidates],
+                  "period": f"{_fmt_time(s)} to {_fmt_time(e)}", "data_step": _td_text(step),
+                  "how_decided": how[0]}
+        if len(how) > 1:
+            result["notes"] = how[1:]
+        share = labels.value_counts(normalize=True)
+        result["share_of_time"] = {k: f"{_round(100 * v, 1)}%" for k, v in share.items()}
+        rows = [{"unit": lab, "from": _fmt_time(t0), "to": _fmt_time(t1), "duration": _duration(t1 - t0)}
+                for lab, t0, t1 in sp]
+        result["changes"] = max(len(rows) - 1, 0)
+        if at:
+            t = self._time(at)
+            i = labels.index.searchsorted(t, side="right") - 1
+            result["at"] = {"time": _fmt_time(t), "unit": labels.iloc[max(i, 0)]}
+        if any(" + " in r["unit"] for r in rows):
+            result["warning"] = ("at times more than one unit had the duty (valves open to several at once); "
+                                 "those spans list every unit")
+        if len(rows) > MAX_ROWS:
+            result["note"] = f"only the last {MAX_ROWS} of {len(rows)} spans are listed"
+        result["spans"] = rows[-MAX_ROWS:]
+        self.extra["spans"] = rows
+        return result, [self._duty_chart(d, df, names, s, e)]
+
+    def _duty_chart(self, d, df, names, s, e):
+        """One bar per candidate, filled while it had the duty (a Gantt chart)."""
+        with plt.rc_context(self._style()):
+            fig, ax = plt.subplots(figsize=(10, 0.9 + 0.45 * len(df.columns)))
+            colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+            for i, c in enumerate(df.columns):
+                for on, t0, t1 in routes.spans(df[c], e):
+                    if on:
+                        ax.barh(i, t1 - t0, left=t0, height=0.6, color=colors[i % len(colors)])
+            ax.set_yticks(range(len(df.columns)), [names[c] for c in df.columns])
+            ax.invert_yaxis()
+            ax.set_xlim(s, e)
+            ax.set_title(f"{d.name}: which unit had it", fontsize=11, loc="left")
+            ax.grid(axis="x", alpha=.3)
+            loc = mdates.AutoDateLocator()
+            ax.xaxis.set_major_locator(loc)
+            ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(loc))
+            return self._png(fig)
+
 
     # -- block 5: correlation between two signals ---------------------------------
     def correlate(self, x, y, start=None, end=None, smoothing=None, lag=None, find_lag=False,
@@ -1174,4 +1278,16 @@ TOOL_SCHEMAS = [
             "at": {"type": "string", "description": "Optional point in time instead of now. " + TIME_HELP},
             "unit": {"type": "string", "description": UNIT_HELP},
         }, "required": ["asset"]}}},
+    {"type": "function", "function": {
+        "name": "duty_history",
+        "description": "Which unit had a duty (a switched route, e.g. which trap was primary) and when: the spans, "
+                       "the share of time per unit, and the unit at one time. Only for duties listed in the plant. "
+                       "To trend a value of whichever unit had the duty, use trend with the duty name in the signal.",
+        "parameters": {"type": "object", "properties": {
+            "duty": {"type": "string", "description": "The duty's name, e.g. 'primary'."},
+            "start": {"type": "string", "description": "Optional start time, default '*-30d'. " + TIME_HELP},
+            "end": {"type": "string", "description": "Optional end time. " + TIME_HELP},
+            "at": {"type": "string", "description": "Optional: the time to say which unit had the duty then. "
+                                                   + TIME_HELP},
+        }, "required": ["duty"]}}},
 ]

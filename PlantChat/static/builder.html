@@ -29,6 +29,7 @@
   input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   input::placeholder, textarea::placeholder { color: var(--faint); }
   textarea { resize: vertical; min-height: 60px; }
+  textarea.auto { resize: none; overflow: hidden; min-height: 32px; line-height: 1.45; }   /* grows as you type */
   .mono { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px; }
 
   /* top bar */
@@ -74,6 +75,32 @@
   .tpl .add { color: var(--muted); width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center; }
   .tpl .add:hover { background: var(--surface-2); color: var(--accent); }
   .hint { color: var(--faint); font-size: 12px; margin: 6px 2px; }
+  /* library */
+  .libcat { margin-bottom: 4px; }
+  .libcat > button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 4px; font-size: 12.5px; color: var(--muted); font-weight: 600; }
+  .libcat > button:hover { color: var(--text); }
+  .libcat > button .chev { transition: transform .15s; display: inline-block; width: 10px; }
+  .libcat.open > button .chev { transform: rotate(90deg); }
+  .libcat .libitems { display: none; padding-left: 4px; }
+  .libcat.open .libitems { display: block; }
+  .libitem { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 9px; cursor: grab; font-size: 12.5px; }
+  .libitem:hover { background: var(--surface-2); }
+  .libitem .ic, .item .ic { width: 18px; height: 18px; flex: none; color: var(--muted); }
+  .libitem .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .libitem small { color: var(--faint); font-size: 11px; }
+  .libitem .add { color: var(--muted); width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; }
+  .libitem .add:hover { background: var(--line); color: var(--accent); }
+  .libitem.mine .nm::after { content: " ★"; color: var(--warn); }
+  .duty-chip { display: inline-block; font-size: 10.5px; padding: 0 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); margin: 0 4px 4px 0; white-space: nowrap; }
+  .tile .chips { padding: 0 10px 4px; }
+  .tile.gate .hd b { font-weight: 500; }
+  .tile.inroute { border-color: var(--accent); }
+  .wire-g.duty .wire { stroke: var(--accent); stroke-width: 2.6; }
+  .checks { max-height: 220px; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; padding: 4px 8px; margin-bottom: 10px; }
+  .checks label { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 12.5px; cursor: pointer; }
+  .checks input { width: auto; }
+  .pathrow { font-size: 12px; color: var(--muted); padding: 3px 0 3px 10px; border-left: 2px solid var(--line); margin: 4px 0; }
+  .pathrow b { color: var(--text); font-weight: 600; }
   #filter { margin-bottom: 6px; }
 
   /* canvas */
@@ -98,6 +125,7 @@
   .tile.drop { border-color: var(--accent); border-style: dashed; }
   .tile .hd { display: flex; align-items: center; gap: 8px; padding: 8px 12px 4px; cursor: move; }
   .tile .hd .sw { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+  .tile .hd .ic { width: 18px; height: 18px; flex: none; }
   .tile .hd b { font-weight: 600; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tile .sub { padding: 0 12px 6px; color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tile .attrs { border-top: 1px solid var(--line); padding: 5px 12px 8px; }
@@ -155,9 +183,19 @@
 <main>
   <aside id="left">
     <div class="section">
-      <h3>Equipment templates <button id="newtpl">+ New</button></h3>
+      <h3>Template library <span id="libcount"></span></h3>
+      <input id="libfilter" placeholder="Search: valve, pump, trap…" style="margin-bottom:6px">
+      <div id="lib"></div>
+      <div class="hint">Drag onto the canvas (or press +). The template is copied into this model, where you can change it.</div>
+    </div>
+    <div class="section">
+      <h3>In this model <button id="newtpl">+ New</button></h3>
       <div id="tpls"></div>
-      <div class="hint">Drag a template onto the canvas to add an asset.</div>
+    </div>
+    <div class="section">
+      <h3>Duties <button id="newduty" title="A job that moves between units, e.g. which trap is primary">+ New</button></h3>
+      <div id="duties"></div>
+      <div class="hint">Switched routes: which of several units does a job at a time, found from valve positions or a selector tag.</div>
     </div>
     <div class="section">
       <h3>Assets <span id="acount"></span></h3>
@@ -177,7 +215,8 @@
 </main>
 <datalist id="taglist"></datalist>
 <datalist id="streamlist"></datalist>
-<datalist id="unitlist"><option>A</option><option>bar</option><option>degC</option><option>%</option><option>t/h</option><option>mm</option><option>rpm</option><option>kW</option><option>m3/h</option><option>state</option></datalist>
+<datalist id="unitlist"><option>A</option><option>bar</option><option>mbar</option><option>degC</option><option>%</option><option>t/h</option><option>kg/h</option><option>kg</option><option>mm</option><option>mm/s</option><option>rpm</option><option>kW</option><option>m3/h</option><option>state</option></datalist>
+<datalist id="catlist"><option>Valves</option><option>Pumps and compressors</option><option>Heat transfer</option><option>Reactors</option><option>Vessels and separation</option><option>Solids handling</option><option>Instruments</option></datalist>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -187,7 +226,8 @@ const TILE_W = 190, PORT_Y = 21;
 const ATTR_FIELDS = ["unit", "role", "normal_range", "trip_high", "states", "nicknames", "tag_suffix", "description"];
 
 let model = null, path = "", roles = [], problems = [], unknownTags = new Set();
-let sel = null;            // {kind: "asset"|"template"|"link"|"plant", id}
+let library = [], openCats = new Set(["Valves"]);   // the built-in template library (library.yaml + your own)
+let sel = null;            // {kind: "asset"|"template"|"link"|"duty"|"plant", id}
 let dirty = false, history = [], last = "";
 let view = {x: 40, y: 40, z: 1};
 
@@ -214,10 +254,41 @@ function parseStates(s) {
   return Object.keys(out).length ? out : null;
 }
 
+// small equipment symbols (loosely after ISA-5.1 / P&ID shapes), drawn with the text colour
+const ICONS = {
+  valve: '<path d="M2 4.5 L16 13.5 L16 4.5 L2 13.5 Z"/>',
+  control_valve: '<path d="M2 7 L16 15 L16 7 L2 15 Z M9 11 V5 M5.5 5 A3.5 3.5 0 0 1 12.5 5 Z"/>',
+  pump: '<circle cx="8" cy="10" r="5.5"/><path d="M8 4.5 H16.5 M4.5 14 L3 17 H13 L11.5 14"/>',
+  compressor: '<path d="M3 3.5 L15 7 L15 11 L3 14.5 Z"/>',
+  fan: '<circle cx="9" cy="9" r="7"/><path d="M9 9 L9 3.5 M9 9 L14 12 M9 9 L4 12"/>',
+  exchanger: '<circle cx="9" cy="9" r="7"/><path d="M2 9 L5 6 L8 12 L11 6 L14 12 L16 9"/>',
+  vessel: '<rect x="4.5" y="1.5" width="9" height="15" rx="4.5"/>',
+  reactor: '<rect x="3.5" y="2" width="11" height="14" rx="4"/><path d="M9 0.5 V11 M6 11 H12"/>',
+  column: '<rect x="5.5" y="1" width="7" height="16" rx="3.5"/><path d="M5.5 6 H12.5 M5.5 9 H12.5 M5.5 12 H12.5"/>',
+  trap: '<rect x="4" y="2" width="10" height="14" rx="3"/><path d="M9 5 V13 M5.5 7 L12.5 11 M12.5 7 L5.5 11"/>',
+  filter: '<rect x="3" y="3" width="12" height="12" rx="2"/><path d="M3 15 L15 3" stroke-dasharray="2 2"/>',
+  instrument: '<circle cx="9" cy="9" r="7"/><path d="M2 9 H16"/>',
+  header: '<path d="M1 6 H17 M4 6 V14 M9 6 V14 M14 6 V14"/>',
+  conveyor: '<circle cx="4" cy="11" r="2.5"/><circle cx="14" cy="11" r="2.5"/><path d="M4 8.5 H14 M4 13.5 H14"/>',
+  scale: '<path d="M2 12 H16 M5 12 L9 6 L13 12 M3 15 H15"/>',
+};
+function icon(name, cls = "ic") {
+  const body = ICONS[name]; if (!body) return null;
+  const sp = document.createElement("span"); sp.className = cls;
+  sp.innerHTML = `<svg viewBox="0 0 18 18" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round">${body}</svg>`;
+  return sp;
+}
+// grow a text box to fit its text, so long descriptions never hide behind a scroll bar
+function autosize(ta) { if (!ta) return; ta.style.height = "auto"; ta.style.height = (ta.scrollHeight + 2) + "px"; }
+function autosizeAll(root) { requestAnimationFrame(() => root.querySelectorAll("textarea.auto").forEach(autosize)); }
+
 // --- model access ---------------------------------------------------------------
 const tplOf = a => model.templates.find(t => t.id === a.template);
 const assetById = id => model.assets.find(a => a.id === id);
 function tplColor(t) { return t?.color || COLORS[Math.max(0, model.templates.indexOf(t)) % COLORS.length]; }
+const isGate = a => merged(a).some(x => x.role === "position");          // a valve: flow passes only while open
+const tileW = a => isGate(a) || (tplOf(a)?.icon === "header") ? 150 : TILE_W;
+const dutyById = id => (model.duties || []).find(d => d.id === id);
 function merged(a) {   // same rules as plant.merged_attributes in Python
   const t = tplOf(a), own = new Map((a.attributes || []).map(x => [x.name, x])), out = [];
   for (const ta of (t?.attributes || [])) {
@@ -253,6 +324,7 @@ function undo() {
   if (sel && sel.kind === "asset" && !assetById(sel.id)) sel = null;
   if (sel && sel.kind === "template" && !model.templates.find(t => t.id === sel.id)) sel = null;
   if (sel && sel.kind === "link" && !model.links[sel.id]) sel = null;
+  if (sel && sel.kind === "duty" && !dutyById(sel.id)) sel = null;
   dirty = true; $("save").disabled = false; $("saved").textContent = "unsaved";
   renderAll(); scheduleCheck();
 }
@@ -263,7 +335,7 @@ async function load() {
   if (!r.ok) { $("path").textContent = out.error; return; }
   model = out.model; path = out.path; roles = out.roles; problems = out.problems;
   $("title").textContent = model.plant?.name || "Plant model";
-  for (const k of ["templates", "assets", "links"]) model[k] = model[k] || [];
+  for (const k of ["templates", "assets", "links", "duties"]) model[k] = model[k] || [];
   model.plant = model.plant || {};
   $("path").textContent = path; $("path").title = path;
   if (model.assets.some(a => !Array.isArray(a.pos))) tidy(true);
@@ -286,6 +358,16 @@ async function check(pressed) {
   renderProblems(); renderCanvas();
   if (!sel || sel.kind === "plant") renderInspector();
 }
+async function loadLibrary() {
+  try { const out = await (await fetch("/api/library")).json(); library = out.templates || []; } catch { library = []; }
+  renderLibrary();
+}
+async function saveToLibrary(t) {
+  const r = await fetch("/api/library/save", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({template: t})});
+  const out = await r.json();
+  if (!r.ok) { toast(out.error || "Could not save to the library"); return; }
+  library = out.templates; renderLibrary(); toast(`${t.name} is in your library (library.local.yaml, kept out of git)`);
+}
 async function save() {
   if (!dirty) return;
   $("save").disabled = true; $("saved").textContent = "saving…";
@@ -307,10 +389,17 @@ function renderLeft() {
                          title: "Drag onto the canvas, or click to edit",
                          ondragstart: e => { e.dataTransfer.setData("text/plain", "tpl:" + t.id); e.dataTransfer.effectAllowed = "copy"; },
                          onclick: () => select({kind: "template", id: t.id})},
-      h("i", {class: "sw", style: `background:${tplColor(t)}`}),
+      icon(t.icon) || h("i", {class: "sw", style: `background:${tplColor(t)}`}),
       h("span", {class: "nm"}, t.name || t.id, h("br"), h("small", {}, `${(t.attributes || []).length} attributes · ${used} in use`)),
       h("button", {class: "add", title: "Add one to the canvas", html: "+", onclick: e => { e.stopPropagation(); addAsset(t.id); }}));
     tpls.append(el);
+  }
+  const dbox = $("duties"); dbox.innerHTML = "";
+  for (const d of model.duties) {
+    const probs = problemsFor("duty:" + d.id);
+    dbox.append(h("div", {class: "item" + (sel?.kind === "duty" && sel.id === d.id ? " sel" : ""), onclick: () => select({kind: "duty", id: d.id})},
+      h("span", {class: "nm"}, d.name || d.id, h("br"), h("small", {}, `${(d.candidates || []).length} units · ${d.decided_by === "tag" ? "selector tag" : "valves"}`)),
+      probs.length ? h("i", {class: "sw", style: `background:var(--${probs.some(p => p.level === "error") ? "err" : "warn"});border-radius:50%`}) : null));
   }
   const f = $("filter").value.trim().toLowerCase(), box = $("assets"); box.innerHTML = "";
   $("acount").textContent = model.assets.length;
@@ -322,24 +411,85 @@ function renderLeft() {
   }
 }
 
+function renderLibrary() {
+  const box = $("lib"), q = $("libfilter").value.trim().toLowerCase(); box.innerHTML = "";
+  const hits = library.filter(t => !q || [t.name, t.id, t.category, ...(t.nicknames || []), t.description].join(" ").toLowerCase().includes(q));
+  $("libcount").textContent = library.length || "";
+  const cats = [...new Set(hits.map(t => t.category || "Other"))];
+  for (const c of cats) {
+    const items = hits.filter(t => (t.category || "Other") === c);
+    const cat = h("div", {class: "libcat" + (q || openCats.has(c) ? " open" : "")},
+      h("button", {onclick: () => { openCats.has(c) ? openCats.delete(c) : openCats.add(c); renderLibrary(); }}, h("span", {class: "chev"}, "›"), `${c} (${items.length})`),
+      h("div", {class: "libitems"}, items.map(t => h("div", {class: "libitem" + (t.source === "mine" ? " mine" : ""), draggable: "true",
+          title: `${t.description || ""}\nAttributes: ${(t.attributes || []).map(a => a.name).join(", ") || "none"}`,
+          ondragstart: e => { e.dataTransfer.setData("text/plain", "lib:" + t.id); e.dataTransfer.effectAllowed = "copy"; }},
+        icon(t.icon) || h("span", {class: "ic"}), h("span", {class: "nm"}, t.name),
+        h("small", {}, String((t.attributes || []).length)),
+        h("button", {class: "add", title: "Add one to the canvas", html: "+", onclick: e => { e.stopPropagation(); useLibrary(t.id); }})))));
+    box.append(cat);
+  }
+  if (!hits.length) box.append(h("div", {class: "hint"}, library.length ? "Nothing matches." : "The library could not be loaded."));
+}
+// copy a library template into the model (once) and add an asset of it
+function useLibrary(id, pos) {
+  const lt = library.find(t => t.id === id); if (!lt) return;
+  if (!model.templates.some(t => t.id === id)) {
+    const t = JSON.parse(JSON.stringify(lt)); delete t.source;
+    model.templates.push(t); toast(`${t.name} template added to this model`);
+  }
+  addAsset(id, pos);
+}
+
 // --- canvas ---------------------------------------------------------------------------
 const vp = $("viewport"), world = $("world");
 function applyView() { world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.z})`;
                        vp.style.backgroundSize = `${22 * view.z}px ${22 * view.z}px`; vp.style.backgroundPosition = `${view.x}px ${view.y}px`; }
 function toWorld(cx, cy) { const r = vp.getBoundingClientRect(); return {x: (cx - r.left - view.x) / view.z, y: (cy - r.top - view.y) / view.z}; }
 
+// when a duty is picked: the links and valves on its paths (same rules as routes.py)
+let route = {links: new Set(), tiles: new Set()};
+function dutyPaths(d, target) {
+  const nxt = {}; for (const l of model.links) if (!l.recycle) (nxt[l.from] = nxt[l.from] || []).push(l.to);
+  const stop = new Set((d.candidates || []).filter(c => c !== target)), found = [];
+  const walk = (node, trail) => {
+    if (found.length >= 200 || trail.length > 20) return;
+    for (const n of nxt[node] || []) {
+      if (trail.includes(n)) continue;
+      if (n === target) found.push([...trail, n]); else if (!stop.has(n)) walk(n, [...trail, n]);
+    }
+  };
+  if (d.from) walk(d.from, [d.from]);
+  return found;
+}
+function computeRoute() {
+  route = {links: new Set(), tiles: new Set()};
+  const d = sel?.kind === "duty" ? dutyById(sel.id) : null; if (!d) return;
+  for (const c of d.candidates || []) {
+    route.tiles.add(c);
+    if (d.decided_by === "tag") continue;
+    for (const p of dutyPaths(d, c)) {
+      p.forEach(id => route.tiles.add(id));
+      for (let i = 1; i < p.length; i++) { const k = model.links.findIndex(l => l.from === p[i - 1] && l.to === p[i]); if (k >= 0) route.links.add(k); }
+    }
+  }
+}
 function renderCanvas() {
+  computeRoute();
   const box = $("tiles"); box.innerHTML = "";
   $("empty").style.display = model.assets.length ? "none" : "";
   for (const a of model.assets) {
     const t = tplOf(a), probs = problemsFor("asset:" + a.id);
     const cls = probs.some(p => p.level === "error") ? " err" : probs.some(p => p.level === "warning") ? " warn" : "";
     const attrs = merged(a);
-    const tile = h("div", {class: "tile" + cls + (sel?.kind === "asset" && sel.id === a.id ? " sel" : ""), "data-id": a.id,
-                           style: `left:${a.pos[0]}px;top:${a.pos[1]}px`},
+    const duties = model.duties.filter(d => (d.candidates || []).includes(a.id));
+    const tile = h("div", {class: "tile" + cls + (sel?.kind === "asset" && sel.id === a.id ? " sel" : "") + (isGate(a) ? " gate" : "")
+                             + (route.tiles.has(a.id) ? " inroute" : ""), "data-id": a.id,
+                           style: `left:${a.pos[0]}px;top:${a.pos[1]}px;width:${tileW(a)}px`},
       h("div", {class: "port in"}), h("div", {class: "port out", title: "Drag to another tile to link"}),
-      h("div", {class: "hd"}, h("i", {class: "sw", style: `background:${tplColor(t)}`}), h("b", {}, a.name || a.id)),
+      h("div", {class: "hd"}, t?.icon && ICONS[t.icon] ? Object.assign(icon(t.icon), {style: `color:${tplColor(t)}`}) : h("i", {class: "sw", style: `background:${tplColor(t)}`}),
+        h("b", {}, a.name || a.id)),
       h("div", {class: "sub"}, `${a.id} · ${t ? t.name : "no template"}`),
+      duties.length ? h("div", {class: "chips"}, duties.map(d => h("span", {class: "duty-chip", title: "Can take this duty"}, d.name || d.id))) : null,
       attrs.length ? h("div", {class: "attrs"}, attrs.map(x => h("div", {class: "at", title: x.tag || "no tag"},
         h("i", {class: !x.tag ? "none" : unknownTags.has(x.tag) ? "bad" : ""}), h("span", {}, x.name), x.unit ? h("small", {}, x.unit) : null))) : null);
     tile.addEventListener("pointerdown", e => tileDown(e, a));
@@ -351,7 +501,7 @@ function renderCanvas() {
 
 function tileBox(id) {
   const a = assetById(id), el = document.querySelector(`.tile[data-id="${CSS.escape(id)}"]`);
-  return a && {x: a.pos[0], y: a.pos[1], w: TILE_W, h: el ? el.offsetHeight : 60};
+  return a && {x: a.pos[0], y: a.pos[1], w: tileW(a), h: el ? el.offsetHeight : 60};
 }
 // Links are drawn as straight lines with right-angle bends (like a flowsheet), not curves.
 const STUB = 24;   // how far a link runs straight out of a port before it may turn
@@ -391,7 +541,7 @@ function renderWires() {
     const d = polyline(pts), isSel = sel?.kind === "link" && sel.id === i;
     const label = [l.stream, l.lag_min ? `${l.lag_min} min` : ""].filter(Boolean).join(" · ");
     const grp = document.createElementNS("http://www.w3.org/2000/svg", "g");
-    grp.setAttribute("class", "wire-g" + (isSel ? " sel" : "") + (problemsFor("link:" + i).length ? " bad" : ""));
+    grp.setAttribute("class", "wire-g" + (isSel ? " sel" : "") + (route.links.has(i) ? " duty" : "") + (problemsFor("link:" + i).length ? " bad" : ""));
     grp.innerHTML = `<path class="wire${l.recycle ? " recycle" : ""}" d="${d}" marker-end="url(#arrow)"/><path class="wire-hit" d="${d}"/>`;
     if (label) {
       // put the label on the longest run that no other link shares (links from or into the same
@@ -467,6 +617,7 @@ vp.addEventListener("dragover", e => { e.preventDefault(); e.dataTransfer.dropEf
 vp.addEventListener("drop", e => {
   e.preventDefault(); const d = e.dataTransfer.getData("text/plain");
   if (d.startsWith("tpl:")) { const p = toWorld(e.clientX, e.clientY); addAsset(d.slice(4), [p.x - TILE_W / 2, p.y - 20]); }
+  if (d.startsWith("lib:")) { const p = toWorld(e.clientX, e.clientY); useLibrary(d.slice(4), [p.x - TILE_W / 2, p.y - 20]); }
 });
 let autoFit = true;   // until the user pans or zooms, the view refits when the window changes size
 function fit() {
@@ -480,15 +631,44 @@ function fit() {
   view = {z, x: (r.width - (x1 - x0) * z) / 2 - x0 * z, y: (r.height - 40 - (y1 - y0) * z) / 2 - y0 * z}; applyView();
 }
 function centerOn(a) { const r = vp.getBoundingClientRect(); view.x = r.width / 2 - (a.pos[0] + TILE_W / 2) * view.z; view.y = r.height / 2 - (a.pos[1] + 50) * view.z; applyView(); }
-// left-to-right layout by flow (recycle links ignored)
+// left-to-right layout by flow (recycle links ignored): each tile one column right of what feeds it,
+// pulled as far right as its outputs allow (so a short branch lines up with a long one), ordered in
+// each column by what feeds it (fewer crossings), and stacked by the tiles' real heights
 function tidy(silent) {
   const ids = model.assets.map(a => a.id), level = Object.fromEntries(ids.map(i => [i, 0]));
   const fwd = model.links.filter(l => !l.recycle && level[l.from] !== undefined && level[l.to] !== undefined);
   for (let k = 0; k < ids.length; k++) for (const l of fwd) if (level[l.to] < level[l.from] + 1) level[l.to] = Math.min(level[l.from] + 1, ids.length);
+  for (let k = 0; k < ids.length; k++) for (const id of ids) {
+    const outs = fwd.filter(l => l.from === id).map(l => level[l.to]);
+    if (outs.length && Math.min(...outs) - 1 > level[id]) level[id] = Math.min(...outs) - 1;
+  }
   const cols = {};
   for (const a of model.assets) (cols[level[a.id]] = cols[level[a.id]] || []).push(a);
-  const tallest = Math.max(...Object.values(cols).map(c => c.length));
-  for (const [lv, col] of Object.entries(cols)) col.forEach((a, i) => { a.pos = [40 + lv * 240, 40 + (i + (tallest - col.length) / 2) * 200]; });
+  const order = {}, keys = Object.keys(cols).map(Number).sort((x, y) => x - y);
+  for (const lv of keys) {
+    const col = cols[lv];
+    const rank = a => { const ups = fwd.filter(l => l.to === a.id && order[l.from] !== undefined).map(l => order[l.from]);
+                        return ups.length ? ups.reduce((x, y) => x + y, 0) / ups.length : model.assets.indexOf(a); };
+    col.sort((x, y) => rank(x) - rank(y) || model.assets.indexOf(x) - model.assets.indexOf(y));
+    col.forEach((a, i) => { order[a.id] = i; });
+  }
+  for (const lv of [...keys].reverse().slice(1)) {          // then right to left: next to what they feed
+    const col = cols[lv];
+    const rank = a => { const dn = fwd.filter(l => l.from === a.id).map(l => order[l.to]);
+                        return dn.length ? dn.reduce((x, y) => x + y, 0) / dn.length : order[a.id]; };
+    col.sort((x, y) => rank(x) - rank(y) || order[x.id] - order[y.id]);
+    col.forEach((a, i) => { order[a.id] = i; });
+  }
+  const height = a => tileBox(a.id)?.h || 80, GAP = 36;
+  const total = col => col.reduce((sum, a) => sum + height(a) + GAP, -GAP);
+  const tallest = Math.max(...Object.values(cols).map(total));
+  let x = 40;
+  for (const lv of keys) {
+    const col = cols[lv];
+    let y = 40 + (tallest - total(col)) / 2;
+    for (const a of col) { a.pos = [x, Math.round(y / 10) * 10]; y += height(a) + GAP; }
+    x += Math.max(...col.map(tileW)) + 70;
+  }
   if (!silent) { touched(); fit(); }
 }
 
@@ -507,7 +687,9 @@ function deleteSelected() {
   if (sel.kind === "asset") {
     const a = assetById(sel.id); if (!a || !confirm(`Delete ${a.name} and its links?`)) return;
     model.assets = model.assets.filter(x => x !== a); model.links = model.links.filter(l => l.from !== a.id && l.to !== a.id);
+    for (const d of model.duties) { d.candidates = (d.candidates || []).filter(c => c !== a.id); if (d.from === a.id) delete d.from; }
   } else if (sel.kind === "link") { model.links.splice(sel.id, 1); }
+  else if (sel.kind === "duty") { const d = dutyById(sel.id); if (!d || !confirm(`Delete the duty ${d.name || d.id}?`)) return; model.duties = model.duties.filter(x => x !== d); }
   else if (sel.kind === "template") {
     const t = model.templates.find(t => t.id === sel.id), used = model.assets.filter(a => a.template === sel.id).length;
     if (used) { toast(`${used} asset${used > 1 ? "s use" : " uses"} this template. Delete or change them first.`); return; }
@@ -522,22 +704,23 @@ function select(s) { sel = s; renderAll(); }
 function renderAll() { renderLeft(); renderCanvas(); renderInspector(); renderProblems(); applyView(); }
 
 function field(label, value, onInput, opts = {}) {
-  const inp = opts.textarea ? h("textarea", {rows: opts.rows || 3}) : opts.options ? h("select", {}) : h("input", {type: opts.type || "text"});
-  if (opts.options) for (const o of opts.options) inp.append(h("option", {value: o}, o || "—"));
+  const inp = opts.textarea ? h("textarea", {rows: opts.rows || 2, class: "auto"}) : opts.options ? h("select", {}) : h("input", {type: opts.type || "text"});
+  if (opts.options) for (const o of opts.options) Array.isArray(o) ? inp.append(h("option", {value: o[0]}, o[1])) : inp.append(h("option", {value: o}, o || "—"));
   inp.value = value ?? ""; if (opts.placeholder) inp.placeholder = opts.placeholder;
   if (opts.list) inp.setAttribute("list", opts.list); if (opts.mono) inp.classList.add("mono");
-  inp.addEventListener(opts.options ? "change" : "input", () => { onInput(inp.value, inp); touched(false); });
+  inp.addEventListener(opts.options ? "change" : "input", () => { onInput(inp.value, inp); touched(false); if (opts.textarea) autosize(inp); });
   inp.addEventListener("change", snapshot);
   if (opts.onfocus) inp.addEventListener("focus", () => opts.onfocus(inp));
   return h("label", {class: "f"}, label ? h("span", {}, label) : null, inp, opts.hint ? h("em", {}, opts.hint) : null);
 }
 
 function renderInspector() {
-  const box = $("insp"); box.innerHTML = "";
+  const box = $("insp"); box.innerHTML = ""; autosizeAll(box);
   if (!model) return;
   if (sel?.kind === "asset" && assetById(sel.id)) return assetPanel(box, assetById(sel.id));
   if (sel?.kind === "template" && model.templates.find(t => t.id === sel.id)) return templatePanel(box, model.templates.find(t => t.id === sel.id));
   if (sel?.kind === "link" && model.links[sel.id]) return linkPanel(box, model.links[sel.id], sel.id);
+  if (sel?.kind === "duty" && dutyById(sel.id)) return dutyPanel(box, dutyById(sel.id));
   plantPanel(box);
 }
 
@@ -547,7 +730,7 @@ function plantPanel(box) {
     field("Plant name", p.name, v => { p.name = v; box.querySelector(".head").textContent = v || "Plant"; $("title").textContent = v || "Plant model"; }),
     h("div", {class: "row"}, field("Time zone", p.timezone, v => p.timezone = v, {placeholder: "UTC"}),
                              field("Tag prefix", p.tag_prefix, v => p.tag_prefix = v, {placeholder: "DEMO.", mono: true})),
-    field("Known relationships", model.notes, v => model.notes = v, {textarea: true, rows: 7,
+    field("Known relationships", model.notes, v => model.notes = v, {textarea: true, rows: 4,
       placeholder: "One per line, in plain words. E.g. Screen unders recycle to the elevator, so a blinded screen raises elevator amps a few minutes later.",
       hint: "Given to the chatbot as background with every question. Keep it to facts that help explain the data."}));
   const probBox = h("div", {}); box.append(h("h3", {style: "margin-top:14px"}, `Problems (${problems.length})`), probBox);
@@ -560,6 +743,7 @@ function gotoProblem(pr) {
   if (kind === "asset" && assetById(id)) { select({kind, id}); centerOn(assetById(id)); }
   else if (kind === "template") select({kind, id});
   else if (kind === "link") select({kind, id: +id});
+  else if (kind === "duty" && dutyById(id)) select({kind, id});
 }
 
 function templatePanel(box, t) {
@@ -569,7 +753,9 @@ function templatePanel(box, t) {
     field("Template id", t.id, v => { renameTemplate(t, v.trim()); }, {mono: true, hint: used.length ? `Used by ${used.length} asset${used.length > 1 ? "s" : ""}; they follow a change.` : "Short id saved in the file."}),
     field("Nicknames for this kind of equipment", list(t.nicknames), v => t.nicknames = parseList(v),
           {placeholder: "compactor, roll press", hint: "Comma separated. Used when only one asset of this kind exists."}),
-    field("Description", t.description, v => t.description = v, {textarea: true, rows: 2}));
+    field("Description", t.description, v => t.description = v, {textarea: true, rows: 2}),
+    h("div", {class: "row"}, field("Category", t.category, v => t.category = v || undefined, {list: "catlist", placeholder: "Valves"}),
+      field("Symbol", t.icon || "", v => { t.icon = v || undefined; touched(); }, {options: [["", "colour only"], ...Object.keys(ICONS).map(k => [k, k.replace("_", " ")])]})));
   const sw = h("div", {class: "swatches"});
   for (const c of COLORS) sw.append(h("button", {class: tplColor(t) === c ? "on" : "", style: `background:${c}`, onclick: () => { t.color = c; touched(); renderInspector(); }}));
   box.append(h("label", {class: "f"}, h("span", {}, "Colour"), sw));
@@ -593,14 +779,19 @@ function templatePanel(box, t) {
         field("Normal high", at.normal_range?.[1], v => setRange(at, 1, v), {type: "number"}),
         field("Trip high", at.trip_high, v => at.trip_high = num(v) ?? undefined, {type: "number"})),
       field("Nicknames", list(at.nicknames), v => at.nicknames = parseList(v), {placeholder: "amps, current, draw"}),
-      at.role === "state" || at.states || at.unit === "state" ? field("States", statesText(at.states), v => at.states = parseStates(v), {placeholder: "0=OFF, 1=ON"}) : null,
-      field("Description", at.description, v => at.description = v, {placeholder: "What it measures, in plain words"}));
+      at.role === "state" || at.role === "position" || at.states || at.unit === "state" ? field("States", statesText(at.states), v => at.states = parseStates(v), {placeholder: at.role === "position" ? "0=CLOSED, 1=OPEN" : "0=OFF, 1=ON"}) : null,
+      at.role === "position" ? (at.states ? field("Open when", list(at.open_when), v => at.open_when = parseList(v).length ? parseList(v) : undefined,
+                                  {placeholder: "OPEN", hint: "State names that mean material passes. Empty = OPEN, ON and similar."})
+                              : field("Open above", at.open_above, v => at.open_above = num(v) ?? undefined, {type: "number", placeholder: at.unit === "%" ? "5" : "0.5",
+                                  hint: "Material passes while the value is above this (e.g. % open)."})) : null,
+      field("Description", at.description, v => at.description = v, {textarea: true, rows: 1, placeholder: "What it measures, in plain words"}));
     box.append(card);
   }
-  box.append(h("div", {class: "hint"}, "Role “running” marks the signal that says whether the equipment runs (used to find stops and trips)."));
+  box.append(h("div", {class: "hint"}, "Role “running” marks the signal that says whether the equipment runs (used to find stops and trips). Role “position” makes it a valve: material passes only while it is open (used by Duties)."));
   box.append(h("div", {class: "actions", style: "margin-top:14px"},
     h("button", {class: "btn", onclick: () => addAsset(t.id)}, "Add one to the canvas"),
     h("button", {class: "btn", onclick: () => duplicateTemplate(t)}, "Duplicate"),
+    h("button", {class: "btn", title: "Reuse it in other circuits (saved in library.local.yaml, out of git)", onclick: () => saveToLibrary(t)}, "Save to my library"),
     h("button", {class: "btn danger", onclick: deleteSelected}, "Delete template")));
 }
 function setRange(o, i, v) { const r = [...(o.normal_range || [null, null])]; r[i] = num(v); o.normal_range = r.every(x => x === null) ? undefined : r; }
@@ -680,6 +871,8 @@ function renameAsset(a, id, inp) {
   if (assetById(id)) { inp.style.borderColor = "var(--err)"; return; }
   inp.style.borderColor = "";
   for (const l of model.links) { if (l.from === a.id) l.from = id; if (l.to === a.id) l.to = id; }
+  for (const d of model.duties) { d.candidates = (d.candidates || []).map(c => c === a.id ? id : c); if (d.from === a.id) d.from = id;
+                                  for (const k in d.values || {}) if (d.values[k] === a.id) d.values[k] = id; }
   if (sel?.kind === "asset" && sel.id === a.id) sel.id = id;
   a.id = id;
 }
@@ -706,11 +899,76 @@ function linkPanel(box, l, i) {
     h("label", {class: "f", style: "display:flex;gap:8px;align-items:center"},
       h("input", {type: "checkbox", style: "width:auto", ...(l.recycle ? {checked: true} : {}), onchange: e => { if (e.target.checked) l.recycle = true; else delete l.recycle; touched(); }}),
       h("span", {style: "margin:0;color:var(--text)"}, "Recycle (material goes back upstream)")),
-    field("Note", l.note, v => l.note = v, {placeholder: "Optional, e.g. only when gate 1 is ON"}));
+    field("Note", l.note, v => l.note = v, {textarea: true, rows: 1, placeholder: "Optional, e.g. only when gate 1 is ON"}));
+  const via = isGate(assetById(l.from) || {}) || isGate(assetById(l.to) || {});
+  box.append(h("div", {class: "hint"}, via ? "This link runs through a valve: material passes only while the valve is open."
+    : "To make this flow switchable, put a valve between the two (library: Valves) and link through it. Then add a Duty."));
   for (const pr of problemsFor("link:" + i)) box.append(h("div", {class: "prob " + pr.level}, h("i"), h("span", {}, pr.text)));
   box.append(h("div", {class: "actions"},
     h("button", {class: "btn", onclick: () => { [l.from, l.to] = [l.to, l.from]; touched(); renderInspector(); }}, "Reverse"),
     h("button", {class: "btn danger", onclick: deleteSelected}, "Delete link")));
+}
+
+// --- duties (switched routes) ---------------------------------------------------------------
+function newDuty() {
+  let i = 1; while (dutyById(`duty_${i}`)) i++;
+  // a good guess: the assets of the selected asset's template are the units that share the duty
+  const a = sel?.kind === "asset" ? assetById(sel.id) : null;
+  const cands = a && !isGate(a) ? model.assets.filter(x => x.template === a.template).map(x => x.id) : [];
+  const d = {id: `duty_${i}`, name: `New duty ${i}`, nicknames: [], candidates: cands, decided_by: "valves"};
+  model.duties.push(d); sel = {kind: "duty", id: d.id}; touched(); renderInspector();
+}
+function dutyPanel(box, d) {
+  const name = id => assetById(id)?.name || id;
+  box.append(h("div", {class: "kind"}, "Duty (switched route)"), h("div", {class: "head"}, d.name || d.id),
+    h("div", {class: "hint", style: "margin:-6px 0 12px"}, "A job that moves between interchangeable units, e.g. which trap is primary. The chatbot can say who had it when, and follow it in a signal (“primary trap temperature”)."),
+    field("Name", d.name, v => { d.name = v; box.querySelector(".head").textContent = v; }),
+    h("div", {class: "row"},
+      field("Id", d.id, (v, inp) => { v = v.trim(); if (!v || (v !== d.id && dutyById(v))) { inp.style.borderColor = "var(--err)"; return; } inp.style.borderColor = ""; sel.id = v; d.id = v; }, {mono: true}),
+      field("Nicknames", list(d.nicknames), v => d.nicknames = parseList(v), {placeholder: "primary, lead"})),
+    field("Material comes from", d.from || "", v => { d.from = v || undefined; touched(); renderInspector(); },
+          {options: [["", "—"], ...model.assets.map(a => [a.id, a.name || a.id])], hint: "The source, e.g. the reactor. Needed when valves decide."}));
+
+  // candidates: tick boxes, plus quick picks per template
+  const checks = h("div", {class: "checks"});
+  for (const a of model.assets) {
+    if (a.id === d.from || isGate(a)) continue;
+    const on = (d.candidates || []).includes(a.id);
+    checks.append(h("label", {}, h("input", {type: "checkbox", ...(on ? {checked: true} : {}), onchange: e => {
+      d.candidates = e.target.checked ? [...(d.candidates || []), a.id] : (d.candidates || []).filter(c => c !== a.id); touched(); renderInspector(); }}),
+      h("span", {}, a.name || a.id), h("small", {style: "color:var(--faint)"}, tplOf(a)?.name || "")));
+  }
+  const kinds = [...new Set(model.assets.filter(a => a.id !== d.from && !isGate(a)).map(a => a.template))].filter(Boolean);
+  box.append(h("h3", {style: "margin-top:6px"}, `Units that can take it (${(d.candidates || []).length})`), checks,
+    h("div", {class: "actions", style: "margin:-4px 0 12px"}, kinds.slice(0, 4).map(k => h("button", {class: "btn small", onclick: () => {
+      d.candidates = model.assets.filter(a => a.template === k).map(a => a.id); touched(); renderInspector(); }}, `All ${model.templates.find(t => t.id === k)?.name || k}`))));
+
+  box.append(field("Decided by", d.decided_by || "valves", v => { d.decided_by = v; touched(); renderInspector(); },
+    {options: [["valves", "Valve positions on the links"], ["tag", "A selector tag (value = unit)"]]}));
+  if (d.decided_by === "tag") {
+    box.append(field("Selector tag", d.tag, v => d.tag = v.trim(), {mono: true, list: "taglist", placeholder: "PI tag whose value says which unit", onfocus: inp => tagSearch(inp)}));
+    box.append(h("h3", {}, "Tag value for each unit"));
+    for (const c of d.candidates || []) {
+      const cur = Object.entries(d.values || {}).find(([k, v]) => v === c)?.[0] ?? "";
+      box.append(h("div", {class: "row", style: "align-items:center"}, h("span", {style: "font-size:12.5px"}, name(c)),
+        field("", cur, v => { d.values = Object.fromEntries(Object.entries(d.values || {}).filter(([k, x]) => x !== c)); if (v.trim() !== "") d.values[v.trim()] = c; }, {type: "number", placeholder: "e.g. 1"})));
+    }
+  } else {
+    box.append(h("h3", {}, "Routes found"));
+    if (!d.from) box.append(h("div", {class: "hint"}, "Pick where the material comes from to see the routes."));
+    else for (const c of d.candidates || []) {
+      const ps = dutyPaths(d, c);
+      const gates = ps.map(p => p.slice(1, -1).filter(id => isGate(assetById(id) || {})));
+      box.append(h("div", {class: "pathrow"}, h("b", {}, name(c)), ": ",
+        !ps.length ? h("span", {style: "color:var(--warn)"}, "no link path yet. Link the source to it through its valve.")
+        : gates.some(g => !g.length) ? h("span", {style: "color:var(--warn)"}, "a path has no valve, so it always counts as on duty.")
+        : `on duty while ${gates.map(g => g.map(name).join(" and ")).join(", or ")} ${gates.length === 1 && gates[0].length === 1 ? "is" : "are"} open`));
+    }
+    box.append(h("div", {class: "hint"}, "Highlighted on the canvas. A unit has the duty while every valve on a path to it is open."));
+  }
+  box.append(field("Note", d.note, v => d.note = v, {textarea: true, rows: 1, placeholder: "Anything the chatbot should know, e.g. what the duty does"}));
+  for (const pr of problemsFor("duty:" + d.id)) box.append(h("div", {class: "prob " + pr.level}, h("i"), h("span", {}, pr.text)));
+  box.append(h("div", {class: "actions", style: "margin-top:14px"}, h("button", {class: "btn danger", onclick: deleteSelected}, "Delete duty")));
 }
 
 function renderProblems() {
@@ -723,6 +981,8 @@ function renderProblems() {
 // --- wiring up -----------------------------------------------------------------------------
 $("save").onclick = save;
 $("newtpl").onclick = newTemplate;
+$("newduty").onclick = newDuty;
+$("libfilter").oninput = renderLibrary;
 $("fit").onclick = fit;
 $("tidy").onclick = () => tidy(false);
 $("probs").onclick = () => select(null);
@@ -746,7 +1006,7 @@ window.onCircuitChange = () => {
   load();
 };
 window.hasUnsaved = () => dirty;
-load();
+load(); loadLibrary();
 </script>
 </body>
 </html>

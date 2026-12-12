@@ -197,6 +197,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, {"error": str(exc)})
                 return
             self._send(200, {"tags": tags})
+        elif path == "/api/library":
+            import library
+            try:
+                self._send(200, {"templates": library.load()})
+            except Exception as exc:
+                self._send(500, {"error": f"Could not read the template library: {exc}"})
         elif path == "/api/circuits":
             self._send(200, self._circuits_reply())
         elif path == "/api/circuits/running":
@@ -257,6 +263,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
                 return
             self._send(200, {**self._model_reply(pm.load_model(path), problems), "saved": True})
+        elif self.path == "/api/library/save":
+            import library
+            try:
+                t = library.save_local(body.get("template"))
+            except Exception as exc:
+                self._send(400, {"error": str(exc)})
+                return
+            self._send(200, {"saved": t["id"], "templates": library.load()})
         elif self.path.startswith("/api/artifacts/") and self.path.endswith("/open"):
             import report  # open the report in the PC's own PDF viewer (or its folder)
             parts = self.path.split("/")
