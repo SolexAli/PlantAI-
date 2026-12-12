@@ -232,7 +232,7 @@ async function ask() {
     if (out.trace.length) {
       const row = document.createElement("div"); row.className = "meta-row";
       const chip = document.createElement("button"); chip.className = "chip";
-      const deep = out.mode === "complex" ? " · in depth" : "";
+      const deep = out.mode === "complex" ? " · in depth" : out.mode === "scan" ? " · health scan" : "";
       chip.textContent = `${out.trace.length} step${out.trace.length > 1 ? "s" : ""}${deep} · ${out.seconds} s`;
       const plan = document.createElement("div"); plan.className = "plan";
       for (const th of (out.thinking || [])) {

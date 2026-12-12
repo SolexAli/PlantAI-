@@ -763,20 +763,21 @@ class Toolbox:
         s, e = self._times(start, end, getattr(self.src, "data_start", None) or "*-30d")
         plant_down, watched = self._plant_down(s, e)
         run_id = (plant_down != plant_down.shift()).cumsum()
-        events = []
+        events, lengths = [], []
         for _, block in plant_down[plant_down].groupby(run_id[plant_down]):
             t0, t1 = block.index[0], block.index[-1] + pd.Timedelta("1min")
             if t1 - t0 >= pd.Timedelta(minutes=min_minutes):
                 events.append({"stopped_at": _fmt_time(t0),
                                "restarted_at": _fmt_time(t1) if t1 < e else "still stopped",
                                "duration": _duration(t1 - t0)})
+                lengths.append(min(t1, e) - t0)
         result = {"asset": "whole plant (every asset stopped or starved of feed)", "watched_assets": watched,
                   "period": f"{_fmt_time(s)} to {_fmt_time(e)}", "count": len(events)}
         if events:
             result["last_stop"] = events[-1]
-            longest = max(events, key=lambda x: (pd.Timestamp(x["restarted_at"]) if x["restarted_at"] != "still stopped"
-                                                 else e) - pd.Timestamp(x["stopped_at"]))
-            result["longest_event"] = longest
+            # measured on the timestamps themselves: "still stopped" (the plant is down at the end of the
+            # period) used to mix a tz-aware end with tz-naive text and crash
+            result["longest_event"] = events[max(range(len(events)), key=lambda i: lengths[i])]
         if len(events) > MAX_EVENTS:
             result["note"] = (f"only the last {MAX_EVENTS} of {len(events)} are listed; count, last_event and "
                               "longest_event cover all of them. Ask with a shorter period to list others")

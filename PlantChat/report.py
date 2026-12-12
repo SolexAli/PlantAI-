@@ -123,6 +123,21 @@ METHODS = {
         (None, "The chosen statistic (as in the statistics block) is computed for each signal over the same "
                "period, and the signals are sorted by it."),
     ],
+    "asset_health": [
+        (None, "One asset over the period, compared with a baseline (the same asset over the days just before). "
+               "Stops and trips are found as in find_stops. Readings are taken only while the asset runs, leaving "
+               "out the first 30 minutes after a restart. For each signal:"),
+        (None, "Outside the normal range [lo, hi]: episodes of at least 10 minutes. Medium if they cover over 5% "
+               "of running time (or the worst value is over half the span outside) and happen at least twice as "
+               "often as in the baseline, otherwise low. Trip limit L: any minute above L is high; a peak within "
+               "10% of L is medium."),
+        (r"$\Delta = \bar{x}_{\,\mathrm{period}} - \bar{x}_{\,\mathrm{baseline}} \qquad "
+         r"\mathrm{flag\ if}\ |\Delta| > 0.3\,(hi-lo)\ \ \mathrm{and}\ \ |\Delta| > 3\,s_{\,\mathrm{daily\ means}}$", None),
+        (None, "Frozen value: the longest run of unchanged values while running, flagged from 60 minutes. Bad "
+               "data: the share of missing values, flagged above 2%. In a health scan, a finding that starts "
+               "within 10 minutes before to 45 minutes after another asset's trip or stop, or a plant-wide stop, "
+               "is marked as a knock-on effect of it."),
+    ],
     "compute": [
         (None, "Plain arithmetic on numbers taken from earlier steps' results ($step.field references). The "
                "result table shows the expression as the model wrote it, the same expression with the numbers "
