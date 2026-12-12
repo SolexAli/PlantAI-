@@ -5,7 +5,10 @@ PlantChat: a local chat window over plant data.
     python PlantChat/app.py --browser       # or in the web browser instead
     python PlantChat/app.py --ask "when did compactor 2 trip?"   # one question in the terminal
     python PlantChat/app.py --builder       # same window, starting in the Plant builder (the semantic layer)
-    python PlantChat/app.py --plant PlantData/local/plant.yaml   # use another plant model file
+    python PlantChat/app.py --plant PlantData/local/plant.yaml   # start on another plant model file
+
+Several circuits (plant model files) can be kept; the sidebar picks the active one, which the
+chat answers about and the builder edits (circuits.py).
 
 Settings are in config.yaml. A config.local.yaml next to it (not in git) overrides
 any of them, e.g. plant_file for the real plant model at work.
@@ -55,9 +58,16 @@ def build(config_path=HERE / "config.yaml", plant_file=None):
     from datasource import get_source
     from llm import make_llm
     from plant import Plant
+    from circuits import Circuits
     from advanced import ChainToolbox as Toolbox   # the original blocks plus the chainable ones
 
-    plant_path = Path(plant_file).resolve() if plant_file else (Path(config_path).parent / cfg["plant_file"]).resolve()
+    base = Path(config_path).parent
+    default_path = (base / cfg["plant_file"]).resolve()
+    if plant_file and not Path(plant_file).exists():
+        raise SystemExit(f"Plant model file not found: {Path(plant_file).resolve()}")
+    circuits = Circuits(default_path, (base / cfg["circuits_dir"]) if cfg.get("circuits_dir") else None,
+                        state_file=base / "active_circuit.local.json", start=plant_file)
+    plant_path = circuits.active_path
     if not plant_path.exists():
         raise SystemExit(f"Plant model file not found: {plant_path}\n"
                          f"Set plant_file in config.yaml or config.local.yaml, or pass --plant.")
@@ -66,6 +76,7 @@ def build(config_path=HERE / "config.yaml", plant_file=None):
     toolbox = Toolbox(plant, get_source(ds_config))
     llm = make_llm(cfg["llm"])
     cfg["reports_path"] = (Path(config_path).parent / cfg.get("reports_dir", "reports")).resolve()
+    cfg["circuits"] = circuits
     return cfg, Agent(llm, toolbox, mode=(cfg.get("agent") or {}).get("mode", "auto")), llm
 
 
@@ -77,7 +88,7 @@ def save_report(agent, out, question, folder):
         rec = json.loads(json.dumps(rec, default=str))      # numpy numbers, timestamps -> plain JSON
         rec.setdefault("question", question)
         rec.setdefault("model", getattr(agent.llm, "model", ""))
-        rec.update(plant=agent.tb.plant.name, data_now=str(agent.tb.src.now())[:16], charts=out.get("charts") or [])
+        rec.update(plant=agent.tb.plant.name, plant_file=str(agent.tb.plant.path), data_now=str(agent.tb.src.now())[:16], charts=out.get("charts") or [])
         return report.save(rec, folder)
     except Exception as exc:  # a report problem must never lose the answer
         return {"error": f"{type(exc).__name__}: {exc}"}
@@ -97,6 +108,7 @@ def _plant_module():
 
 class Handler(BaseHTTPRequestHandler):
     agent = None
+    circuits = None
     reports = HERE / "reports"
     llm_status = "ready"
     lock = threading.Lock()
@@ -129,7 +141,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _model_reply(self, model, problems=None):
         pm = _plant_module()
-        return {"path": str(self.agent.tb.plant.path), "model": model,
+        path = self.agent.tb.plant.path
+        return {"path": str(path), "circuit": self.circuits.id_of(path) if self.circuits else None, "model": model,
                 "problems": problems if problems is not None else pm.check(model), "roles": pm.ROLES}
 
     def _reload_plant(self, force=False):
@@ -145,6 +158,17 @@ class Handler(BaseHTTPRequestHandler):
             self.agent.tb.plant = new
             # new system prompt (names, links, notes); the conversation so far is kept
             self.agent.messages[0] = {"role": "system", "content": self.agent.system_prompt()}
+
+    def _switch_circuit(self, cid):
+        """Make another circuit the active one: the chat starts a new conversation about it."""
+        path = self.circuits.set_active(cid)
+        new = _plant_module().Plant(path)
+        new.mtime = path.stat().st_mtime
+        self.agent.tb.plant = new
+        self.agent.reset()
+
+    def _circuits_reply(self, **extra):
+        return {"circuits": self.circuits.describe(), "folder": str(self.circuits.dir), **extra}
 
     def _tags_in(self, model):
         pm = _plant_module()
@@ -173,6 +197,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, {"error": str(exc)})
                 return
             self._send(200, {"tags": tags})
+        elif path == "/api/circuits":
+            self._send(200, self._circuits_reply())
+        elif path == "/api/circuits/running":
+            from circuits import running_now  # what each circuit's running signals say now (slower: reads data)
+            out = {}
+            for c in self.circuits.describe():
+                try:
+                    out[c["id"]] = running_now(_plant_module().Plant(c["path"]), self.agent.tb.src)
+                except Exception as exc:
+                    out[c["id"]] = {"error": str(exc)}
+            self._send(200, {"running": out})
         elif path == "/api/artifacts":
             import report
             self._send(200, {"reports": report.list_reports(self.reports), "folder": str(self.reports)})
@@ -187,7 +222,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/info":
             plant = self.agent.tb.plant
             self._send(200, {"plant": plant.name, "model": self.agent.llm.model,
-                             "now": str(self.agent.tb.src.now()), "status": self.llm_status})
+                             "circuit": self.circuits.id_of(plant.path) if self.circuits else None,
+                             "now": str(self.agent.tb.src.now()), "status": self.llm_status,
+                             "examples": [{"asset": a.name, "attribute": a.primary().name}
+                                          for a in plant.assets if a.primary()][:4]})
         else:
             self._send(404, {"error": "not found"})
 
@@ -206,6 +244,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, {**self._model_reply(model, problems), "error": "Fix the errors before saving."})
                 return
             path = self.agent.tb.plant.path
+            if body.get("path") and Path(body["path"]).resolve() != Path(path).resolve():
+                # the builder still shows a circuit that is no longer the active one
+                self._send(409, {**self._model_reply(model, problems),
+                                 "error": "Another circuit was picked since this one was opened. Reload the builder."})
+                return
             try:
                 pm.save_model(path, model)
                 with self.lock:  # the chatbot uses the new model from the next question on
@@ -234,6 +277,29 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, {"error": str(exc)})
                 return
             self._send(200, {"ok": True, "path": str(target)})
+        elif self.path in ("/api/circuits/select", "/api/circuits/new", "/api/circuits/delete"):
+            if self.circuits is None:
+                self._send(404, {"error": "circuits are not set up"})
+                return
+            try:
+                with self.lock:
+                    if self.path.endswith("/new"):
+                        start = body.get("start") or "empty"   # empty | templates | copy
+                        cid = self.circuits.create(body.get("name"),
+                                                   copy_from=body.get("source") if start == "copy" else None,
+                                                   templates_from=body.get("source") if start == "templates" else None)
+                        self._switch_circuit(cid)
+                    elif self.path.endswith("/select"):
+                        self._switch_circuit(body.get("id"))
+                    else:
+                        self.circuits.delete(body.get("id"))
+            except (KeyError, ValueError) as exc:
+                self._send(400, {"error": str(exc).strip("'\""), **self._circuits_reply()})
+                return
+            except Exception as exc:
+                self._send(500, {"error": f"{type(exc).__name__}: {exc}", **self._circuits_reply()})
+                return
+            self._send(200, self._circuits_reply(ok=True))
         elif self.path == "/api/reset":
             with self.lock:
                 self.agent.reset()
@@ -265,9 +331,10 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
 
 
-def start_server(agent, host, port, reports=None):
+def start_server(agent, host, port, reports=None, circuits=None):
     """Run the web server in a background thread. Falls back to a free port if the port is busy."""
     Handler.agent = agent
+    Handler.circuits = circuits
     if reports:
         Handler.reports = Path(reports)
     try:
@@ -295,7 +362,7 @@ def main():
     parser.add_argument("--browser", action="store_true", help="open in the web browser instead of a desktop window")
     parser.add_argument("--no-window", action="store_true", help="only run the server")
     parser.add_argument("--builder", action="store_true", help="start in the Plant builder instead of the chat")
-    parser.add_argument("--plant", help="plant model file to use instead of plant_file in config.yaml")
+    parser.add_argument("--plant", help="plant model file (circuit) to start on, instead of the last one picked")
     args = parser.parse_args()
 
     cfg, agent, llm = build(plant_file=args.plant)
@@ -319,7 +386,7 @@ def main():
         return
 
     threading.Thread(target=warm_up, args=(llm,), daemon=True).start()
-    server, url = start_server(agent, cfg["web"]["host"], cfg["web"]["port"], cfg["reports_path"])
+    server, url = start_server(agent, cfg["web"]["host"], cfg["web"]["port"], cfg["reports_path"], cfg["circuits"])
     print(f"PlantChat running at {url}  (model {llm.model}). Close the window or press Ctrl+C to stop.")
 
     page = url + ("/#builder" if args.builder else "/")

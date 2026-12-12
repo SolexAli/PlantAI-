@@ -108,6 +108,34 @@ plant_file: ../PlantData/local/plant.yaml
 A quick way to start is to copy the demo file there and change it in the builder, or start
 from an empty file containing only `format: 2`. `--plant <file>` opens any other file for one run.
 
+### Several circuits
+
+You can keep more than one circuit (one plant model file each), for example the compaction
+circuit and another one, and pick which one is running. The **Circuit** box at the top of the
+sidebar shows the active circuit; click it for the list:
+
+- Each circuit shows whether it is **running now**, from its assets' running signals (the same
+  rule `find_stops` uses: how many assets are running out of those with data). This is a hint
+  for picking; the pick itself is yours.
+- Click a circuit to make it active. The chat starts a new conversation about it, its example
+  questions come from its own asset names, and the Plant builder opens it. If the builder has
+  unsaved changes you are asked first.
+- **New circuit…** asks for a name and whether to start empty, reuse the equipment templates
+  of the active circuit, or copy it whole. It opens in the builder.
+- ✕ removes a circuit from the list. Its file is kept as `<name>.yaml.deleted`.
+
+The list is `plant_file` plus every plant model file in `circuits_dir` (config.yaml, default
+`PlantData/circuits`, ignored by git). New circuits are saved there. PlantChat remembers the
+last pick in `PlantChat/active_circuit.local.json` (also ignored); `--plant <file>` starts on a
+given file instead. At work, point both at the local folder in `config.local.yaml`:
+
+```yaml
+plant_file: ../PlantData/local/plant.yaml
+circuits_dir: ../PlantData/local
+```
+
+All circuits read from the same data source (mock or PI).
+
 ## Function blocks (`tools.py`)
 
 | Block | What it does |
@@ -223,6 +251,7 @@ or lower `num_ctx` to 24576 in `config.local.yaml`.
 | `config.yaml` | Model, Ollama address, which plant file and data source to use |
 | `llm.py` | The only code that talks to the model. Swap the model in `config.yaml`, or add another adapter |
 | `agent.py` | The chat loop: system prompt, schema checks on every tool call, errors fed back to the model |
+| `circuits.py` | The list of circuits (plant model files), the active one, new/delete, and "running now" per circuit |
 | `plant.py` | Loads, checks and saves the plant model (semantic layer) and resolves names to tags |
 | `tools.py` | The function blocks (data, charts) and their JSON schemas |
 | `advanced.py` | The chainable blocks for complex questions and the `run_plan` schema |
@@ -235,6 +264,7 @@ or lower `num_ctx` to 24576 in `config.local.yaml`.
 | `static/builder.html` | The Plant builder mode: templates, the asset canvas with links, tags and nicknames |
 | `PlantChat.cmd`, `PlantModel.cmd` | Double-click launchers (starting in Chat or in Plant builder), without a console window |
 | `test_chaining.py` | Tests for references, plans, compute, the router, the new blocks and the context limit |
+| `test_circuits.py` | Tests for several circuits: new/copy/delete, the remembered pick, the picker's web endpoints |
 | `test_plantchat.py` | Tests without the LLM: name resolution, the model file (old format, checks, save), trips vs the planted ground truth, the loop with a fake model |
 
 ## Trying another model

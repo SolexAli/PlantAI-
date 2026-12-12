@@ -145,7 +145,7 @@
 </head>
 <body>
 <div class="top">
-  <div class="title">Plant model</div>
+  <div class="title" id="title">Plant model</div>
   <div class="path" id="path">loading…</div>
   <button class="badge" id="probs" title="Show problems"><i></i><span>checking…</span></button>
   <button class="btn" id="checktags" title="Look up every assigned tag in the data source">Check tags</button>
@@ -262,6 +262,7 @@ async function load() {
   const r = await fetch("/api/model"); const out = await r.json();
   if (!r.ok) { $("path").textContent = out.error; return; }
   model = out.model; path = out.path; roles = out.roles; problems = out.problems;
+  $("title").textContent = model.plant?.name || "Plant model";
   for (const k of ["templates", "assets", "links"]) model[k] = model[k] || [];
   model.plant = model.plant || {};
   $("path").textContent = path; $("path").title = path;
@@ -288,12 +289,13 @@ async function check(pressed) {
 async function save() {
   if (!dirty) return;
   $("save").disabled = true; $("saved").textContent = "saving…";
-  const r = await fetch("/api/model/save", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({model, check_tags: checkTags})});
+  const r = await fetch("/api/model/save", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({model, path, check_tags: checkTags})});
   const out = await r.json();
   problems = out.problems || problems; renderProblems();
   if (!r.ok) { $("save").disabled = false; $("saved").textContent = "not saved"; toast(out.error || "Save failed"); sel = null; renderAll(); return; }
   dirty = false; $("saved").textContent = "saved " + new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
   toast("Saved. The chatbot uses it from the next question.");
+  try { parent.plantShell?.refreshCircuits?.(); } catch {}     // the circuit's name may have changed
 }
 
 // --- left side: templates and assets --------------------------------------------------
@@ -542,7 +544,7 @@ function renderInspector() {
 function plantPanel(box) {
   const p = model.plant;
   box.append(h("div", {class: "kind"}, "Plant"), h("div", {class: "head"}, p.name || "Plant"),
-    field("Plant name", p.name, v => { p.name = v; box.querySelector(".head").textContent = v || "Plant"; }),
+    field("Plant name", p.name, v => { p.name = v; box.querySelector(".head").textContent = v || "Plant"; $("title").textContent = v || "Plant model"; }),
     h("div", {class: "row"}, field("Time zone", p.timezone, v => p.timezone = v, {placeholder: "UTC"}),
                              field("Tag prefix", p.tag_prefix, v => p.tag_prefix = v, {placeholder: "DEMO.", mono: true})),
     field("Known relationships", model.notes, v => model.notes = v, {textarea: true, rows: 7,
@@ -738,6 +740,12 @@ addEventListener("resize", () => autoFit && model ? fit() : applyView());
 // tell the app window about unsaved changes (it shows a dot next to "Plant builder")
 let shownDirty = null;
 setInterval(() => { if (dirty !== shownDirty) { shownDirty = dirty; try { parent.plantShell?.setUnsaved("builder", dirty); } catch {} } }, 300);
+// the sidebar's circuit picker calls this after another circuit was picked or made
+window.onCircuitChange = () => {
+  dirty = false; $("save").disabled = true; $("saved").textContent = ""; sel = null; unknownTags = new Set(); checkTags = false;
+  load();
+};
+window.hasUnsaved = () => dirty;
 load();
 </script>
 </body>

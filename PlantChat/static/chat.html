@@ -143,19 +143,28 @@
 const $ = id => document.getElementById(id);
 const log = $("log"), msgs = $("msgs"), q = $("q"), send = $("send");
 const BOT_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 17 9 11 13 15 21 7"/></svg>';
-const SUGGESTIONS = [
-  ["Trend compactor 1 amps", "over the last week"], ["When did compactor 2 trip?", "searches all history"],
-  ["What is the screen doing?", "live values vs normal"], ["Daily average product tph", "for the last 2 weeks"]];
 let busy = false;
 
-for (const [a, b] of SUGGESTIONS) {
-  const el = document.createElement("button");
-  el.innerHTML = `${a}<small>${b}</small>`;
-  el.onclick = () => { q.value = `${a} ${b.startsWith("over") || b.startsWith("for") ? b : ""}`.trim(); ask(); };
-  $("suggest").appendChild(el);
+// example questions, made from the active circuit's own asset names (no plant names in the code)
+function suggestions(ex) {
+  const box = $("suggest"); box.innerHTML = "";
+  if (!ex?.length) return;
+  const pick = i => ex[Math.min(i, ex.length - 1)];
+  const list = [
+    [`Trend ${pick(0).asset} ${pick(0).attribute.toLowerCase()}`, "over the last week"],
+    [`When did ${pick(1).asset} last stop?`, "searches all history"],
+    [`What is ${pick(2).asset} doing?`, "live values vs normal"],
+    [`Daily average ${pick(3).asset} ${pick(3).attribute.toLowerCase()}`, "for the last 2 weeks"]];
+  for (const [a, b] of list) {
+    const el = document.createElement("button");
+    el.textContent = a; el.append(Object.assign(document.createElement("small"), {textContent: b}));
+    el.onclick = () => { q.value = `${a} ${b.startsWith("over") || b.startsWith("for") ? b : ""}`.trim(); ask(); };
+    box.appendChild(el);
+  }
 }
 
 // --- status line: plant, model and whether the model is loaded -------------
+let shownExamples = null;
 async function poll() {
   try {
     const i = await (await fetch("/api/info")).json();
@@ -164,7 +173,9 @@ async function poll() {
     $("status").textContent = ready ? `${i.model} · data to ${i.now.slice(0, 10)}`
                             : loading ? `loading ${i.model}…` : i.status;
     $("status").title = `${i.plant} · ${i.model} · data up to ${i.now.slice(0, 16)}`;
-    $("plantname").textContent = `${i.plant}. Ask about trends, trips and live values.`;
+    $("plantname").textContent = i.examples?.length ? `${i.plant}. Ask about trends, trips and live values.`
+      : `${i.plant} has no assets with tags yet. Build it in the Plant builder (Ctrl+2).`;
+    if (JSON.stringify(i.examples) !== shownExamples) { shownExamples = JSON.stringify(i.examples); suggestions(i.examples); }
     if (!ready && !(i.status || "").startsWith("Cannot")) setTimeout(poll, 1500);
   } catch { $("status").textContent = "server not reachable"; $("dot").className = "dot error"; }
 }
@@ -276,6 +287,12 @@ window.resetChat = async () => {
   msgs.innerHTML = ""; $("welcome").style.display = ""; q.value = ""; resize(); send.disabled = true; q.focus();
   return true;
 };
+// the sidebar's circuit picker calls this: the server already started a new conversation
+window.onCircuitChange = () => {
+  msgs.innerHTML = ""; $("welcome").style.display = ""; q.value = ""; resize(); send.disabled = busy || true;
+  poll();
+};
+window.isBusy = () => busy;
 </script>
 </body>
 </html>
