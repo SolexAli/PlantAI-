@@ -13,11 +13,17 @@ question ──► LLM (Qwen3 8B in Ollama) ──► tool call (JSON) ──►
 
 ## Setup (once)
 
-1. Install Ollama: `winget install Ollama.Ollama` (or https://ollama.com/download).
-2. Pull the model (about 5 GB, fits on an 8 GB GPU): `ollama pull qwen3:8b`
-3. Make sure the mock data exists: `python PlantData\demo\simulate.py`
-4. Install the desktop-window and report packages: `.venv\Scripts\pip install -r PlantChat\requirements.txt`
-   (pywebview, which uses the Edge WebView2 runtime built into Windows 11, and fpdf2 for the report PDFs).
+Double-click `Setup.cmd` in the project folder. It installs the Python packages into `.venv`,
+puts a portable model server in `runtime\ollama` and the model (Qwen3 8B, about 5 GB) in
+`models\ollama`, all inside the project folder, and checks that the model answers. At home it
+copies the `qwen3:8b` you already pulled instead of downloading it again. For a PC whose network
+blocks downloads, build an offline bundle (zip for a USB stick); see [setup/README.md](../setup/README.md).
+
+Then make sure the mock data exists: `.venv\Scripts\python.exe PlantData\demo\simulate.py`
+
+PlantChat starts the model server when it opens and stops it when it closes. Without the
+project copy it falls back to an installed Ollama at `http://localhost:11434` (`llm.server` in
+`config.yaml`).
 
 ## Run
 

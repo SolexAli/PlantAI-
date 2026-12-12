@@ -235,3 +235,9 @@ PlantChat/try_chains_results*.json
 
 # Calculation reports (hold plant data)
 PlantChat/reports/
+
+# The AI model and its server live in the project folder but not in git (~5 GB; Setup.cmd fills them)
+/runtime/
+/models/*
+!/models/README.md
+/wheels/
