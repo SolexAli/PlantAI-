@@ -115,11 +115,12 @@ class Circuits:
         return path
 
     # -- new / delete -------------------------------------------------------------
-    def create(self, name, copy_from=None, templates_from=None):
+    def create(self, name, copy_from=None, templates_from=None, model=None):
         """A new circuit file in circuits_dir. Returns its id.
 
         copy_from: id of a circuit to copy whole (assets, links, notes).
         templates_from: id of a circuit whose equipment templates to reuse (no assets).
+        model: a ready plant model (e.g. a draft made from PI AF).
         Otherwise the circuit starts empty.
         """
         name = (name or "").strip()
@@ -130,7 +131,9 @@ class Circuits:
         src = self.path_of(copy_from or templates_from) if (copy_from or templates_from) else None
         if (copy_from or templates_from) and src is None:
             raise KeyError(f"No circuit '{copy_from or templates_from}'")
-        if src is None:
+        if model is not None:
+            model = pm.migrate(model)
+        elif src is None:
             model = pm.migrate({})
         else:
             model = pm.load_model(src)

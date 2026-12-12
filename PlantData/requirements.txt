@@ -3,5 +3,4 @@ pandas>=2.0
 pyarrow
 pyyaml
 matplotlib
-# at work only:
-# PIconnect
+# at work: pip install -r requirements-work.txt  (PIconnect, pythonnet, tzlocal)

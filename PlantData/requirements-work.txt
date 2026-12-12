@@ -1,0 +1,5 @@
+# Extra packages for the work laptop (reading PI). setup_work.cmd installs these.
+# The PI AF SDK itself is not a Python package: it comes with PI AF Client (ask IT).
+pythonnet>=3          # lets Python use the AF SDK (.NET)
+PIconnect             # finds and loads the AF SDK (0.12+ needs Python 3.11+; older Pythons get an older PIconnect, which works too)
+tzlocal               # the PC's time zone, with daylight saving

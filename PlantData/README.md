@@ -37,10 +37,14 @@ daily = src.summaries("DEMO.WB502.TPH", "2025-01-01", "2025-02-01", "1d", ["AVER
 
 | Path | What it is |
 |---|---|
-| `config.yaml` | Picks the data source: `mock` at home, `pi` at work |
 | `datasource/base.py` | The one interface the app uses (`recorded_values`, `interpolated_values`, `summary`, `summaries`, `search`, `get_data`) |
 | `datasource/mock_source.py` | Reads the Parquet files and answers like PIconnect |
-| `datasource/pi_source.py` | The same interface on top of PIconnect. **Not tested yet**, check it at work first |
+| `config.yaml` / `config.local.yaml` | `source: auto` (PI when reachable, else demo data), `pi` or `mock`; the local file (out of git) holds this PC's choices |
+| `datasource/pi_source.py` | The same interface on the PI AF SDK: exact UTC times, bad values to NaN, digital states, reads in pieces, memory + disk cache. Tested on a fake AF SDK only, so check it at work first ([WORK_SETUP.md](../WORK_SETUP.md)) |
+| `datasource/afsdk.py` | Loads the AF SDK through PIconnect, or pythonnet alone |
+| `datasource/pi_check.py`, `check_pi.py` | The first-run checklist (Python, pythonnet, PIconnect, AF SDK, servers, connect, read) |
+| `datasource/af_browse.py` | Browse PI AF and turn an element into a circuit draft |
+| `test_pi_source.py` | Tests of all of that on a fake AF SDK |
 | `demo/plant.yaml` | The demo semantic layer (edit it with the builder in PlantChat): equipment templates, assets, tags, nicknames, units, ranges, links with lags, known relationships. All names are invented |
 | `demo/scenarios.yaml` | Normal operating values and how often each hiccup happens. Edit and re-run |
 | `demo/simulate.py` | The simulator |
