@@ -225,6 +225,9 @@ __marimo__/
 # Local settings and the real plant model (built at work, never committed)
 PlantChat/config.local.yaml
 PlantData/local/
+PlantData/circuits/
+PlantChat/active_circuit.local.json
+*.yaml.deleted*
 *.yaml.bak
 *.yaml.tmp
 PlantChat/try_chains_results*.json

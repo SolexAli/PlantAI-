@@ -7,6 +7,12 @@
 datasource_config: ../PlantData/config.yaml
 plant_file: ../PlantData/demo/plant.yaml
 
+# More circuits: every plant model file in this folder is listed in the circuit picker
+# (top of the sidebar), next to plant_file. "New circuit" saves its file here. The picked
+# circuit is the one the chat answers about and the builder edits; PlantChat remembers it
+# in active_circuit.local.json. Kept out of git. At work, e.g. circuits_dir: ../PlantData/local
+circuits_dir: ../PlantData/circuits
+
 # Every answer gets a calculation report (PDF: blocks, parameters, results) in this folder,
 # shown in the Artifacts mode. It holds plant data, so it is kept out of git.
 reports_dir: reports

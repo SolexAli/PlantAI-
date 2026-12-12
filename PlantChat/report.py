@@ -309,7 +309,9 @@ def trace_numbers(record):
 
 def reproduce_code(record):
     lines = ["# Re-run the blocks of this answer (from the PlantChat folder, with the same plant model and data):",
-             "from app import build", "_, agent, _ = build()", "tb = agent.tb"]
+             "from app import build",
+             f"_, agent, _ = build(plant_file={record['plant_file']!r})" if record.get("plant_file") else
+             "_, agent, _ = build()", "tb = agent.tb"]
     for i, s in enumerate(record.get("trace") or []):
         r = s.get("result") if isinstance(s.get("result"), dict) else {}
         if s.get("tool") == "compute" and r.get("with_values"):   # plain arithmetic: check with a calculator

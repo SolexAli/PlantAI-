@@ -63,6 +63,43 @@
   body.rail .foot { justify-content: center; padding: 12px 0 4px; }
   body.rail .foot .txt { display: none; }
 
+  /* circuit picker: which plant model the chat and builder use */
+  .circ { display: flex; align-items: center; gap: 10px; width: 100%; height: 44px; padding: 0 10px; margin-bottom: 6px; border-radius: 10px;
+          border: 1px solid var(--line); background: var(--surface); text-align: left; white-space: nowrap; }
+  .circ:hover, .circ.open { border-color: var(--accent); }
+  .circ svg { width: 18px; height: 18px; flex: none; color: var(--muted); }
+  .circ .txt { flex: 1; min-width: 0; line-height: 1.25; }
+  .circ .txt small { display: block; font-size: 11px; color: var(--faint); }
+  .circ .txt span { display: block; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+  .circ .chev { width: 14px; height: 14px; }
+  body.rail .circ { justify-content: center; padding: 0; border-color: transparent; background: none; }
+  body.rail .circ .txt, body.rail .circ .chev { display: none; }
+  #menu { position: fixed; z-index: 20; width: 300px; max-height: 70vh; overflow: auto; display: none; padding: 6px;
+          background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.25); }
+  #menu.open { display: block; }
+  #menu .hd { font-size: 11.5px; color: var(--faint); padding: 4px 8px 6px; }
+  .ci { display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 8px; border-radius: 8px; text-align: left; }
+  .ci:hover { background: var(--surface-2); }
+  .ci .chk { width: 16px; height: 16px; flex: none; color: var(--accent); }
+  .ci .nm { flex: 1; min-width: 0; }
+  .ci .nm div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ci .nm small { display: block; font-size: 11.5px; color: var(--muted); }
+  .run { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; background: var(--faint); vertical-align: 1px; }
+  .run.on { background: var(--ok); } .run.part { background: var(--warn); }
+  .ci .del { opacity: 0; color: var(--muted); padding: 2px 6px; border-radius: 6px; font-size: 12px; }
+  .ci:hover .del { opacity: 1; }
+  .ci .del:hover { background: var(--line); color: var(--err); }
+  .ci .del.sure { opacity: 1; color: var(--err); }
+  #menu .new { color: var(--accent); }
+  #menu form { padding: 6px 8px 8px; display: grid; gap: 7px; }
+  #menu input, #menu select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+                              padding: 6px 9px; width: 100%; }
+  #menu .row { display: flex; gap: 6px; justify-content: flex-end; }
+  #menu .btn { padding: 5px 12px; border-radius: 8px; border: 1px solid var(--line); }
+  #menu .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #menu .warn { font-size: 12.5px; color: var(--warn); padding: 4px 8px; }
+  #menu .err { font-size: 12.5px; color: var(--err); padding: 4px 8px; }
+
   /* one page per mode; each keeps its state while you switch */
   main { flex: 1; min-width: 0; position: relative; }
   main iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: none; background: var(--bg); }
@@ -77,6 +114,7 @@
     <b>PlantChat</b>
     <button class="toggle" id="toggle" title="Collapse sidebar (Ctrl+B)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
   </div>
+  <button class="circ" id="circ" title="Circuit: which plant model the chat answers about and the builder edits"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M7.5 12h4M11.5 12V6h5M11.5 12v6h5"/></svg><div class="txt"><small>Circuit</small><span id="circname">…</span></div><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>
   <button class="item" id="newchat" title="New chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg><span class="lbl">New chat</span></button>
   <div class="sep"></div>
   <div class="group">Modes</div>
@@ -84,6 +122,7 @@
   <div class="foot" id="foot"><i class="dot" id="dot"></i><div class="txt"><div id="plant">PlantChat</div><div id="status">connecting…</div></div></div>
 </nav>
 <main id="main"></main>
+<div id="menu"></div>
 
 <script>
 // Each mode is a page of its own, shown in the main area. To add a mode later, add a page
@@ -129,9 +168,130 @@ function show(id) {
   setTimeout(() => { try { frames[m.id].contentWindow.focus(); } catch {} }, 0);
 }
 
+// --- circuit picker -----------------------------------------------------------------
+// Each circuit is a plant model file. The active one is what the chat answers about and the builder edits.
+let circuits = [], running = {}, menuState = null;   // menuState: null | {pending: id} | {creating: true} | {error}
+const CHECK = '<svg class="chk" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg>';
+const escH = t => String(t ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+async function refreshCircuits() {
+  try {
+    const out = await (await fetch("/api/circuits")).json();
+    circuits = out.circuits || [];
+    const a = circuits.find(c => c.active);
+    $("circname").textContent = a ? a.name : "none";
+    $("circ").title = a ? `Circuit: ${a.name}\n${a.path}` : "Circuit";
+    if ($("menu").classList.contains("open")) renderMenu();
+  } catch {}
+  try { frames.chat?.contentWindow.poll?.(); } catch {}
+}
+async function refreshRunning() {
+  try { running = (await (await fetch("/api/circuits/running")).json()).running || {}; } catch { running = {}; }
+  if ($("menu").classList.contains("open")) renderMenu();
+}
+function runText(c) {
+  const r = running[c.id];
+  if (!r) return '<span class="run"></span>checking…';
+  if (r.error) return '<span class="run"></span>could not read';
+  if (!r.known) return '<span class="run"></span>no running signals in the data';
+  const cls = r.running === r.known ? "on" : r.running ? "part" : "";
+  const word = r.running === r.known ? "running" : r.running ? "partly running" : "stopped";
+  return `<span class="run ${cls}"></span>${word} now · ${r.running}/${r.known} assets`;
+}
+function renderMenu() {
+  const m = $("menu"), active = circuits.find(c => c.active);
+  let html = '<div class="hd">Circuits · the chat and builder use the ticked one</div>';
+  for (const c of circuits) {
+    html += `<button class="ci" data-id="${escH(c.id)}">${c.active ? CHECK : '<span class="chk"></span>'}` +
+            `<span class="nm"><div>${escH(c.name)}</div><small>${runText(c)}</small></span>` +
+            (c.can_delete ? `<span class="del${menuState?.del === c.id ? " sure" : ""}" data-del="${escH(c.id)}" title="Remove from the list (the file is kept as .deleted)">${menuState?.del === c.id ? "Delete?" : "✕"}</span>` : "") +
+            `</button>`;
+  }
+  if (menuState?.pending) {
+    html += `<div class="warn">The Plant builder has unsaved changes to ${escH(active?.name)}. Switch anyway and lose them?</div>
+             <div class="row" style="padding:0 8px 6px"><button class="btn" data-act="cancel">Cancel</button><button class="btn primary" data-act="force">Switch</button></div>`;
+  }
+  if (menuState?.creating) {
+    html += `<form id="newform"><input id="newname" placeholder="Name of the new circuit" autocomplete="off">
+      <select id="newstart"><option value="empty">Start empty</option>
+        ${active ? `<option value="templates">Reuse the equipment templates of ${escH(active.name)}</option>
+                    <option value="copy">Copy ${escH(active.name)} (assets, links, notes)</option>` : ""}</select>
+      <div class="row"><button type="button" class="btn" data-act="cancel">Cancel</button><button class="btn primary">Create</button></div></form>`;
+  } else {
+    html += `<button class="ci new" data-act="new"><span class="chk" style="text-align:center">+</span><span class="nm"><div>New circuit…</div></span></button>`;
+  }
+  if (menuState?.error) html += `<div class="err">${escH(menuState.error)}</div>`;
+  m.innerHTML = html;
+  if (menuState?.creating) {
+    $("newname").focus();
+    $("newform").onsubmit = e => { e.preventDefault(); createCircuit($("newname").value, $("newstart").value, active?.id); };
+  }
+}
+function openMenu(on) {
+  const m = $("menu"), r = $("circ").getBoundingClientRect();
+  m.classList.toggle("open", on); $("circ").classList.toggle("open", on);
+  if (!on) { menuState = null; loseOk = false; return; }
+  m.style.left = r.left + "px"; m.style.top = (r.bottom + 4) + "px";
+  renderMenu(); refreshCircuits(); refreshRunning();
+}
+$("circ").onclick = e => { e.stopPropagation(); openMenu(!$("menu").classList.contains("open")); };
+document.addEventListener("click", e => { if (!$("menu").contains(e.target) && e.target !== $("circ")) openMenu(false); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") openMenu(false); });
+$("menu").addEventListener("click", e => {
+  e.stopPropagation();
+  const del = e.target.closest("[data-del]"), act = e.target.closest("[data-act]")?.dataset.act, item = e.target.closest(".ci[data-id]");
+  if (del) { menuState?.del === del.dataset.del ? deleteCircuit(del.dataset.del) : (menuState = {del: del.dataset.del}, renderMenu()); return; }
+  if (act === "new") { menuState = {creating: true}; renderMenu(); return; }
+  if (act === "cancel") { menuState = null; renderMenu(); return; }
+  if (act === "force") { pick(menuState.pending, true); return; }
+  if (item) pick(item.dataset.id);
+});
+function builderUnsaved() { try { return !!frames.builder?.contentWindow.hasUnsaved?.(); } catch { return false; } }
+function chatBusy() { try { return !!frames.chat?.contentWindow.isBusy?.(); } catch { return false; } }
+async function circuitCall(url, body) {
+  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const out = await r.json();
+  if (out.circuits) { circuits = out.circuits; const a = circuits.find(c => c.active); $("circname").textContent = a ? a.name : "none"; }
+  return {ok: r.ok, out};
+}
+function circuitChanged() {
+  for (const f of Object.values(frames)) { try { f.contentWindow.onCircuitChange?.(); } catch {} }
+  refreshCircuits();
+}
+async function pick(id, force) {
+  const c = circuits.find(x => x.id === id);
+  if (!c || c.active) { openMenu(false); return; }
+  if (chatBusy()) { menuState = {error: "Wait for the chat to finish its answer first."}; renderMenu(); return; }
+  if (builderUnsaved() && !force) { menuState = {pending: id}; renderMenu(); return; }
+  const {ok, out} = await circuitCall("/api/circuits/select", {id});
+  if (!ok) { menuState = {error: out.error}; renderMenu(); return; }
+  openMenu(false); circuitChanged();
+}
+async function createCircuit(name, start, source) {
+  if (chatBusy()) { menuState = {creating: true, error: "Wait for the chat to finish its answer first."}; renderMenu(); $("newname").value = name; return; }
+  if (builderUnsaved() && !confirmLose()) return;
+  const {ok, out} = await circuitCall("/api/circuits/new", {name, start, source});
+  if (!ok) { menuState = {creating: true, error: out.error}; renderMenu(); $("newname").value = name; return; }
+  openMenu(false); circuitChanged();
+  show("builder");                    // a new circuit is built in the builder
+}
+let loseOk = false;
+function confirmLose() {               // second press of Create goes ahead
+  if (loseOk) return true;
+  loseOk = true; menuState = {creating: true, error: "The Plant builder has unsaved changes. Press Create again to drop them."};
+  const name = $("newname").value, start = $("newstart").value; renderMenu(); $("newname").value = name; $("newstart").value = start;
+  return false;
+}
+async function deleteCircuit(id) {
+  const {ok, out} = await circuitCall("/api/circuits/delete", {id});
+  menuState = ok ? null : {error: out.error}; renderMenu();
+}
+refreshCircuits();
+
 // called by the pages (they are on the same server)
 window.plantShell = {
   setUnsaved(id, on) { buttons[id]?.classList.toggle("has-unsaved", !!on); },
+  refreshCircuits,
   show,
   openArtifact(id) {             // the chat's "Calculation report" button
     show("artifacts");
