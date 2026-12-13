@@ -206,7 +206,7 @@ def _window_text(text):
     return n + {"m": "min", "h": "h", "d": "d"}[unit[0]]
 
 
-_PROMISE = re.compile(r"\b(?:let me|i will|i'll|i am going to|i'm going to)\b[^.\n]*\b(?:fetch|retriev|get|check|"
+_PROMISE = re.compile(r"\b(?:let me(?! know)|i will|i'll|i am going to|i'm going to)\b[^.\n]*\b(?:fetch|retriev|get|check|"
                       r"calculat|perform|look|pull|run|provide|find|comput)", re.I)
 _CLOCK = re.compile(r"\b(\d{1,2}):(\d{2})\s*(?:to|-|until|till|and)\s*(\d{1,2}):(\d{2})")
 # measurement words too common in ordinary English to show which signal the user meant
@@ -766,7 +766,7 @@ class Agent:
                        and not m["content"].startswith('{"error"')]
                 bad = unverified_numbers(answer, ran, question, allow_question=bool(ran),
                                          plain=[self.messages[0]["content"]])
-                if not ran and not nudged and round_no < rounds and _PROMISE.search(answer):
+                if not any(t["ok"] for t in trace) and not nudged and round_no < rounds and _PROMISE.search(answer):
                     nudged = True        # it said it would fetch data but did not call a tool
                     self.messages.append({"role": "assistant", "content": answer})
                     self.messages.append({"role": "user", "content": (

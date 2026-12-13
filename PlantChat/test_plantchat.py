@@ -601,6 +601,18 @@ class TestAgent(unittest.TestCase):
         out = agent.ask("Email my manager the list of compactor 1 trips this year")
         self.assertEqual([s["tool"] for s in out["trace"]], ["find_stops"])
 
+    def test_b86_promise_in_a_follow_up_is_pushed_too(self):
+        call = lambda start, end: {"content": "", "tool_calls": [{"name": "statistics", "arguments": {
+            "signal": "product tph", "start": start, "end": end}}]}
+        agent, llm = self._agent([
+            call("*-7d", "*"), {"content": "Here is the average.", "tool_calls": []},
+            call("*-14d", "*"), {"content": "Let me fetch the data for that period.", "tool_calls": []},
+            call("*-14d", "*-7d"), {"content": "Here is the week before.", "tool_calls": []}])
+        agent.ask("What was the average product tph over the last 7 days?")
+        out = agent.ask("And the 7 days before that?")
+        self.assertEqual([s["ok"] for s in out["trace"]], [False, True])
+        self.assertEqual(out["answer"], "Here is the week before.")
+
     def test_b29_reversed_clock_times_are_not_swapped(self):
         agent, llm = self._agent([
             {"content": "", "tool_calls": [{"name": "statistics", "arguments": {

@@ -22,18 +22,42 @@ jobs:
       PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@v4
+      - name: Is this version out already?
+        id: out
+        shell: bash
+        run: |
+          v="work-package-v$(tr -d ' \r\n' < setup/PACKAGE_VERSION)"
+          draft=$(gh release view "$v" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+          # merging a branch changes PACKAGE_VERSION on main too: nothing to build again then
+          if [ "$draft" = false ] && [ "$GITHUB_EVENT_NAME" = push ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; fi
       - name: Build the files
+        if: steps.out.outputs.skip != 'true'
         shell: bash
         run: |
           mkdir -p /c/pkg
           python -u setup/make_package.py --out C:/pkg
       - name: Try the app zip without the model
+        if: steps.out.outputs.skip != 'true'
         shell: bash
         run: |
           mkdir -p /c/try && cd /c/try && /c/Windows/System32/tar.exe -xf C:/pkg/PlantAI-app.zip
           cd PlantAI && PATH=/c/Windows/System32 runtime/python/python.exe PlantChat/test_chaining.py
           rm -rf /c/try
+      - name: Unpack the finished files the way a user does
+        if: steps.out.outputs.skip != 'true'
+        shell: cmd
+        run: |
+          set PATH=C:\Windows\System32;C:\Windows
+          echo.|call C:\pkg\UNPACK.cmd C:\try2 > C:\unpack.log 2>&1
+          type C:\unpack.log
+          rem step 4 is only reached when every part is there and the model has the right sha256;
+          rem the answer itself is not required here: a small runner may have too little memory for the model
+          find "[4/4]" C:\unpack.log || exit /b 1
+          C:\try2\PlantAI\runtime\ollama\ollama.exe --version || exit /b 1
+          rmdir /s /q C:\try2
+          exit /b 0
       - name: Attach them to a release
+        if: steps.out.outputs.skip != 'true'
         shell: bash
         run: |
           v="work-package-v$(tr -d ' \r\n' < setup/PACKAGE_VERSION)"
