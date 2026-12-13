@@ -798,6 +798,17 @@ class TestReport(unittest.TestCase):
         self.assertEqual(trend["charts"], [0])
         self.assertFalse(stops["ok"])
 
+    def test_b88_a_cell_taller_than_a_page_does_not_stop_the_report(self):
+        import report
+        import tempfile
+        rec = self._record()
+        times = [f"2026-01-{d:02d} 10:00:00+00:00" for d in range(1, 29)] * 6
+        rec["trace"][0]["arguments"]["times"] = rec["trace"][0]["used_arguments"]["times"] = times
+        rec["trace"][0]["result"]["notes"] = ["A long sentence that says something about one of the events. " * 3] * 80
+        rec["trace"][0]["result"]["rows"] = [{"a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "long": "word " * 900}]
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(report.save(rec, d)["file"], "report.pdf")
+
     def test_numbers_are_traced_to_steps(self):
         import report
         rec = self._record()

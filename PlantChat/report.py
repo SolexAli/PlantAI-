@@ -25,6 +25,7 @@ import inspect
 import io
 import json
 import re
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -189,6 +190,19 @@ def _text(v):
     if isinstance(v, (dict, list)):
         return json.dumps(v, ensure_ascii=False, default=str)
     return "" if v is None else str(v)
+
+
+def _fit_cell(text, width_mm, max_lines=45):
+    """A table cell can't be taller than a page (fpdf2 refuses the row), so a long text in a narrow column is cut."""
+    per_line = max(int((width_mm - 2.4) / 1.9), 1)
+    out, lines = [], 0
+    for part in text.split("\n"):
+        left = (max_lines - lines) * per_line
+        if left <= 0 or len(part) > left:
+            return "\n".join(out + ([part[:left]] if left > 0 else [])) + " ..."
+        out.append(part)
+        lines += len(part) // per_line + 1
+    return text
 
 
 def _plain(answer):
@@ -598,7 +612,7 @@ def write_pdf(record, path):
                            text_align="LEFT") as t:
                 t.row(cols)
                 for r in shown:
-                    t.row([c if len(c) <= 2500 else c[:2500] + " ..." for c in r])
+                    t.row([_fit_cell(c, W * w / sum(widths)) for c, w in zip(r, widths)])
             if len(rows) > len(shown):
                 para(f"... {len(rows) - len(shown)} more rows in record.json", 8, "I", color=grey)
             pdf.ln(2)
@@ -687,7 +701,10 @@ def save(record, folder):
         import fpdf  # noqa: F401
         name = "report.pdf"
         write_pdf(record, out / name)
-    except ImportError:
+    except Exception as exc:        # no fpdf2, or a page it can't lay out: a report is always written
+        if not isinstance(exc, ImportError):
+            print(f"  PDF report failed ({type(exc).__name__}: {exc}); wrote HTML instead", file=sys.stderr)
+            (out / name).unlink(missing_ok=True)
         name = "report.html"
         write_html(record, out / name)
     summary = _summary_of(record, rid, name)
