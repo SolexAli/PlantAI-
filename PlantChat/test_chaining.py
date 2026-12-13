@@ -146,6 +146,11 @@ class TestChainBlocks(unittest.TestCase):
         self.assertAlmostEqual(b["change_vs_first"], round(b["average"] - a["average"], 2), places=1)
         st, _ = self.tb.call("statistics", signal="compactor 1 amps", start="*-7d", end="*")
         self.assertAlmostEqual(b["average"], st["average"], places=1)
+        # best against worst is worked out here, not by the model (B84)
+        top, low = (a, b) if a["average"] >= b["average"] else (b, a)
+        self.assertTrue(res["signals"][0]["highest_average"].startswith(top["period"]))
+        self.assertTrue(res["signals"][0]["lowest_average"].startswith(low["period"]))
+        self.assertIn("%", res["signals"][0]["highest_over_lowest"])
 
     def test_distribution_and_rank(self):
         d, _ = self.tb.call("distribution", signal="elevator amps", start="*-7d")

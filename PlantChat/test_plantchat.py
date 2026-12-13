@@ -508,6 +508,12 @@ class TestAgent(unittest.TestCase):
         with self.assertRaisesRegex(ToolError, "smoothing='1h'"):
             ag._guard("statistics", {"signal": "screen load", "start": "*-7d", "interval": "1h"}, q)
         ag._guard("statistics", {"signal": "screen load", "start": "*-7d", "smoothing": "1h"}, q)
+        # "only while running" in a comparison is dropped unless the user said so (B84)
+        for q, kept in (("Compare the average elevator amps of August and September 2026", False),
+                        ("Compare the average elevator amps of August and September 2026 while running", True)):
+            args = {"signals": ["elevator amps"], "running_only": True}
+            ag._guard("compare_periods", args, q)
+            self.assertEqual("running_only" in args, kept)
 
     def test_b79_normal_range_follows_the_unit(self):
         tb = Toolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))
