@@ -24,7 +24,7 @@ Click it to open the **Data source** page (or press Ctrl+4).
    laptop, it is. Otherwise ask IT for *PI AF Client* (it installs the AF SDK into
    `C:\Program Files\PIPC\AF\PublicAssemblies\4.0`).
 3. **Double-click `setup_work.cmd`** in the PlantAI folder. It creates `.venv` if needed,
-   installs PlantChat's packages plus `pythonnet`, `PIconnect` and `tzlocal`, and then runs the
+   installs PlantChat's packages plus `pythonnet` and `tzlocal`, and then runs the
    PI check. Behind a company proxy, see the message it prints if pip fails.
 4. **Read the check's result.** Every line is `[ OK ]`, `[FAIL]` (with what to do) or `[ -- ]`
    (skipped). It ends with either *PI works* or the first thing to fix.
@@ -80,9 +80,10 @@ command line.
 
 ## How PI data is read (what was made robust)
 
-* **Any PIconnect version.** PIconnect is used only to find and load the AF SDK; the reads call
-  the AF SDK directly, which has been stable for years. Without PIconnect, `pythonnet` alone
-  loads the SDK the same way (from `%PIHOME%`, then `C:\Program Files\PIPC`).
+* **PIconnect is optional.** `pythonnet` alone finds and loads the AF SDK (from `%PIHOME%`, then
+  `C:\Program Files\PIPC`); if PIconnect is installed its loader is used instead. The reads call the
+  AF SDK directly, which has been stable for years. PIconnect is no longer installed by default:
+  it needs pandas below 3, which newer Pythons cannot get.
 * **Time zones.** Times are sent to PI as exact UTC instants, never as text (which PI would read
   in the laptop's local time). Results come back in the configured zone, daylight saving included
   (needs `tzlocal`).

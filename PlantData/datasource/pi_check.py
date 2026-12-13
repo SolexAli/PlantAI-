@@ -37,13 +37,13 @@ def environment():
                      "PI is read through the AF SDK, a Windows library. Use the work laptop."))
     out.append(check("Python", sys.version_info >= (3, 9) and bits == 64,
                      f"{platform.python_version()} {bits}-bit ({sys.executable})",
-                     "Use 64-bit Python 3.10 or newer (3.11+ for the newest PIconnect)."))
+                     "Use 64-bit Python 3.10 or newer."))
     pn = _version("pythonnet")
     out.append(check("pythonnet (talks to .NET)", bool(pn) or importlib.util.find_spec("clr") is not None,
                      pn or "not installed", "pip install pythonnet   (setup_work.cmd does this)"))
     pc = _version("PIconnect") or _version("piconnect")
     out.append(check("PIconnect", True, pc) if pc else
-               check("PIconnect", None, "not installed: pythonnet alone loads the AF SDK (pip install PIconnect to use it)"))
+               check("PIconnect", None, "not installed: pythonnet alone loads the AF SDK (nothing to do)"))
     folder = afsdk.sdk_folder() if win else None
     out.append(check("PI AF SDK installed", bool(folder), folder or "PIPC\\AF\\PublicAssemblies\\4.0 not found",
                      "Install PI AF Client (comes with PI System Explorer). IT or the PI admin has the installer."))

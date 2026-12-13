@@ -245,7 +245,7 @@ for the model (first and last items of long lists) while the full data stays ref
 | `rank_signals(signals, start, end, statistic)` | 2 to 12 signals ranked by average, max, total, time above normal ... |
 | `compute(expression)` | Arithmetic on earlier results |
 | `run_plan(goal, steps)` | Several of the above in order, checked first |
-
+| `what_changed(start, end, baseline)` | For "why" questions: every signal of the circuit against the period just before, stops and trips, frozen or missing data, gate states, and what the material links say about the cause (a unit that lost its feed, a changed split, more recycle) |
 | `asset_health(asset, start, end, baseline)` | One asset's health check: stops and trips, each signal against its normal range and trip limit, bad data, frozen values, and the shift from its own baseline (default the 7 days before). Findings carry a severity |
 
 **Health scan.** Open questions such as "check the plant for the last 24 hours and tell me if
@@ -266,19 +266,18 @@ order it ran: `id`, `tool`, `arguments`, `resolved_arguments`, `used_arguments`,
 `plan`, `round`, `ok`, `error`, `result`, `charts`), plus `mode`, `thinking` (per round),
 `tokens` and `plans`.
 
-**Context and memory.** `num_ctx` defaults to 32768, Qwen3 8B's native context, and thinking has
-no cap (`num_predict: -1`). The prompt is kept inside the context: older questions' tool results
-are shortened first, then the oldest questions are dropped, leaving room to think. On an 8 GB GPU
-the 32k KV cache does not fit next to the model in full precision, so part of it spills to the CPU
-and complex answers get slower. To keep it all on the GPU, set these for Ollama (then quit and
-restart Ollama from the tray):
+**Context and memory.** `num_ctx: auto` picks 16384 on a card with less than 12 GB (or none) and
+32768, Qwen3 8B's native context, on a bigger one. On an 8 GB card that is the difference between
+the whole model on the card (about 58 tokens a second on an RTX 3070) and a third of it on the CPU
+(about 8). Thinking has no cap (`num_predict: -1`). The prompt is kept inside the context: older
+questions' tool results are shortened first, then the oldest questions are dropped. PlantChat
+starts its own model server with flash attention and a compact (q8_0) cache, set in `server_env`; an
+Ollama that is already running would ignore those. Other programs that use the card's memory push part of the
+model back to the CPU, so close them if answers get slow.
 
-```powershell
-setx OLLAMA_FLASH_ATTENTION 1
-setx OLLAMA_KV_CACHE_TYPE q8_0
-```
-
-or lower `num_ctx` to 24576 in `config.local.yaml`.
+**Scorecard.** `python PlantChat/stress/scorecard.py <folder>` asks 57 questions over every feature
+through the real model, marks the answers against the raw data and writes `scorecard.md`. Give ids
+or feature names to run a few, `--regrade` to mark saved answers again.
 
 ## Files
 

@@ -484,6 +484,51 @@ class TestAgent(unittest.TestCase):
         # the error was sent back to the model as a tool message
         self.assertIn("No asset matches", llm.seen[1][-1]["content"])
 
+    def test_b77_short_follow_up_keeps_the_words_before_it(self):
+        tb = Toolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))
+        call = lambda a: {"content": "", "tool_calls": [{"name": "find_stops", "arguments": {"asset": a, "only_trips": True}}]}
+        ag = Agent(FakeLLM([call("compactor 1"), {"content": "In June.", "tool_calls": []},
+                            call("compactor 2"), {"content": "In October.", "tool_calls": []}]), tb)
+        ag.ask("When did compactor 1 last trip?")
+        out = ag.ask("And compactor 2?")
+        self.assertTrue(out["trace"][0]["used_arguments"].get("only_trips"))
+
+    def test_b78_the_days_before_that(self):
+        tb = Toolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))
+        ag = Agent(FakeLLM([]), tb)
+        q = "And the 7 days before that?"
+        with self.assertRaises(ToolError):
+            ag._guard("statistics", {"signal": "product tph", "start": "*-14d", "end": "*"}, q)
+        ag._guard("statistics", {"signal": "product tph", "start": "*-14d", "end": "*-7d"}, q)
+
+    def test_b72_rolling_average_is_not_an_interval(self):
+        tb = Toolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))
+        ag = Agent(FakeLLM([]), tb)
+        q = "What was the highest 1 hour rolling average of screen load last week?"
+        with self.assertRaisesRegex(ToolError, "smoothing='1h'"):
+            ag._guard("statistics", {"signal": "screen load", "start": "*-7d", "interval": "1h"}, q)
+        ag._guard("statistics", {"signal": "screen load", "start": "*-7d", "smoothing": "1h"}, q)
+
+    def test_b79_normal_range_follows_the_unit(self):
+        tb = Toolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))
+        r = tb.call("statistics", signal="compactor 1 pressure", start="*-1d", unit="psi")[0]
+        self.assertEqual(r["normal_range"], [1522.9, 1667.9])
+        self.assertEqual(r["compared_with_normal_range"]["average"], "within the normal range")
+        self.assertEqual(tb.call("statistics", signal="compactor 1 pressure", start="*-1d")[0]["normal_range"], [105, 115])
+
+    def test_b80_the_output_cannot_be_an_input(self):
+        tb = Toolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))
+        with self.assertRaisesRegex(ToolError, "is the output"):
+            tb.call("regression", inputs=["screen load", "elevator amps"], output="elevator amps", start="*-7d")
+
+    def test_why_questions_may_look_at_other_signals(self):
+        tb = Toolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))
+        ag = Agent(FakeLLM([]), tb)
+        args = {"signal": "compactor 1 pressure", "start": "2026-07-19", "end": "2026-07-19"}
+        ag._guard("statistics", dict(args), "Why did the compactor 1 gap open up on 2026-07-19?")
+        with self.assertRaises(ToolError):
+            ag._guard("statistics", dict(args), "What was the compactor 1 gap on 2026-07-19?")
+
     def test_latex_becomes_plain_text(self):
         from agent import _plain_maths
         out = _plain_maths(r"$[Amps] = -3.3 + 0.43 \times [Load] \left(x\right)$, R^2 0.72, costs $5")
@@ -826,6 +871,35 @@ class TestHealthScan(unittest.TestCase):
         self.assertEqual(baseline_for("*-24h"), "7d")
         self.assertEqual(baseline_for("*-30d"), "30d")
 
+    def test_calendar_periods(self):
+        from healthscan import scan_period, baseline_for
+        now = pd.Timestamp("2026-12-01", tz="UTC")          # a Tuesday
+        for q, want in {
+            "was anything abnormal on 2026-06-10?": ("2026-06-10", "2026-06-10"),
+            "run a full health scan for October 2026": ("2026-10-01", "2026-10-31"),
+            "any issues in october": ("2026-10-01", "2026-10-31"),
+            "health scan from 2026-06-01 to 2026-06-10": ("2026-06-01", "2026-06-10"),
+            "health check 2026-06-10 04:00 to 09:30": ("2026-06-10 04:00", "2026-06-10 09:30"),
+            "anything odd on June 10th": ("2026-06-10", "2026-06-10"),
+            "anything odd on 10 June 2025": ("2025-06-10", "2025-06-10"),
+            "anything wrong on Monday?": ("2026-11-30", "2026-11-30"),
+            "any issues yesterday": ("2026-11-30", "2026-11-30"),
+            "any problems in the last 3 days": ("*-3d", "*"),
+            "may anything be wrong?": ("*-24h", "*"),
+        }.items():
+            self.assertEqual(scan_period(q, now)[:2], want, q)
+        self.assertEqual(baseline_for("2026-10-01", "2026-10-31"), "31d")
+        self.assertEqual(baseline_for("2026-06-10", "2026-06-10"), "7d")
+        self.assertEqual(baseline_for("2025-01-01", "2025-12-31"), "60d")
+
+    def test_after_effects_are_not_called_stops(self):
+        """The closing lines are written by code: the model called a knock-on effect a stop."""
+        import healthscan
+        text = healthscan._rest(["Gate 2"], {"Screen": ["the Compactor 1 trip at 09:36"]})
+        self.assertIn("Only after-effects of the Compactor 1 trip at 09:36, nothing of their own: Screen.", text)
+        self.assertIn("Looked normal: Gate 2.", text)
+        self.assertIn("the other 40 pieces", healthscan._rest([f"Pump {i}" for i in range(40)], {}))
+
     def test_trip_is_high(self):
         tb, ev = self._tb("E003")
         r = tb.call("asset_health", asset="compactor 1")[0]
@@ -869,7 +943,7 @@ class TestHealthScan(unittest.TestCase):
         self.assertTrue(all(s["ok"] for s in out["trace"]))
         self.assertEqual(out["plans"][0]["steps"], [s["id"] for s in out["trace"]])
         self.assertIn("Compactor 1 (ABNORMAL)", out["answer"])
-        self.assertIn("only knock-on effects after the Compactor 1 trip", out["answer"])
+        self.assertIn("Only after-effects of the Compactor 1 trip", out["answer"])
         self.assertEqual(agent.messages[-1]["content"], out["answer"])     # follow-ups keep the context
 
     def test_scan_only_named_assets(self):

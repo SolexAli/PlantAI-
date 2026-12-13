@@ -82,3 +82,25 @@ bug number).
 | B71 | r6_12 | "since the last trip": passed "compactor 1 trip" as a time, then asked the user | the time error gave no lead | the error says to call find_stops first and use its restart time |
 
 Round 6 (121 questions): 7 new problems; fixed above. Left as known limits: yes/no premises are sometimes answered "Yes" with numbers that say no (r5_09), and a tie can be called "more often" (r6_05).
+
+## Scorecard rounds (57 questions over 15 features, `stress/scorecard.py`)
+
+`scorecard.py` covers what came after round 6: chained steps, the health scan, "why" questions, follow-ups and the
+reports. It marks every answer itself against values worked out with pandas from the raw data.
+
+| Bug | Question | What went wrong | Cause | Fix |
+|---|---|---|---|---|
+| B72 | sm2 | "highest 1 hour rolling average" answered with hourly blocks, 66.09 (truth 63.98) | the model used `interval` | a rolling or moving average question without `smoothing` is refused, with the window to use |
+| B73 | st6 | "tonnes per month" answered in t/h | interval rows had no total | rows of t/h signals carry their total |
+| B74 | la1, la2 | delays of 4 and 6 min (truth 5 and 5) | the lag scan only tried every second minute | the minutes next to the best one are tried too |
+| B75 | hs3, hs4 | "abnormal on 2026-06-10", "scan for October 2026": scanned the last 24 hours, or every step was refused | the scan only knew "last N days" and yesterday | dates, ranges, months, quarters, years and weekdays; the baseline grows with the period |
+| B76 | rc1 to rc4 | "why" questions looked only at the signal they named, or guessed; other signals were even refused | nothing looked at the whole circuit | new block `what_changed` (every signal against just before, stops, frozen values, and what the material links say); "why" questions start with it |
+| B77 | fu2 | "When did compactor 1 last trip? And compactor 2?" gave the last stop, not the last trip | the second question does not say "trip", so `only_trips` was dropped | a short follow-up keeps the words of the question before it |
+| B78 | fu1 | "And the 7 days before that?" averaged 14 days up to now | wrong end time | such a period may not end now |
+| B79 | tr2 | pressure in psi, normal range left in bar: the model converted it itself | conversion dropped the limits | limits are converted with the values |
+| B80 | re1 | regression of elevator amps on elevator amps, R² = 1 | the output was listed as an input | refused |
+| B81 | hs3, hs4 | the scan called readings that moved after a trip "stopped", and left out the plant stops | the model wrote those lines | code writes the closing lines and adds the plant stops |
+| B82 | cx7 | the climb before a trip looked small | the hour's average hid it | `event_window` gives the mean peak and the last value before the events |
+| B83 | (all) | 7 to 8 tokens a second on an 8 GB card | 32k context did not fit, part of the model ran on the CPU; the installed Ollama ignores the cache settings | `num_ctx: auto` (16k on 8 GB), and the app starts its own server with the compact cache |
+| B84 | cx8 | "compare the average of four months": stopped time left out without being asked, so the wrong month was worst; the percentage was worked out by the model | `running_only` was only guarded in three blocks | guarded in all; `compare_periods` gives highest, lowest and the difference in % |
+| B85 | (reports) | long findings were cut off in the PDF, Markdown marks showed in the answer, one code line was stretched | 400-character cells, raw text | whole findings, plain text, left aligned |

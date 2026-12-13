@@ -17,7 +17,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from app import build  # noqa: E402
+from app import build, start_model  # noqa: E402
+
+DEMO = HERE.parent / "PlantData" / "demo" / "plant.yaml"     # whatever circuit is picked in the app
 
 # (question, block the model should call)
 QUESTIONS = [
@@ -44,7 +46,8 @@ def main():
         questions = [(q.strip(), None) for q in lines if q.strip()]
     else:
         questions = QUESTIONS
-    cfg, agent, llm = build()
+    cfg, agent, llm = build(plant_file=DEMO)
+    start_model(llm)
     llm.check()
     print(f"model {llm.model}\n")
     summary = []

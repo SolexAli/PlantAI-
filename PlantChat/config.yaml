@@ -21,16 +21,19 @@ llm:
   provider: ollama
   model: qwen3:8b            # any Ollama model with tool calling, e.g. llama3.1:8b, qwen3:14b
   server: auto               # auto = the model copy inside the project folder (runtime/ + models/, made by
-                             # Setup.cmd), started and stopped with the app; without that copy, an Ollama
-                             # installed on the PC at url. bundled = always the project copy. external = only url.
-  bundled_port: 11435        # the project copy's own port, so it never clashes with an installed Ollama
-  server_env:                # settings for the project copy's server (CPU laptops: these save RAM)
+                             # Setup.cmd), started and stopped with the app; without that copy, our own server
+                             # on the program and model of an Ollama installed on the PC; without a model there,
+                             # the Ollama at url. bundled = always the project copy. external = only url.
+  bundled_port: 11435        # our server's own port, so it never clashes with an installed Ollama
+  server_env:                # settings for our server: a compact cache, so the model fits an 8 GB GPU or less RAM
     OLLAMA_FLASH_ATTENTION: "1"
     OLLAMA_KV_CACHE_TYPE: q8_0
+    OLLAMA_NO_CLOUD: "1"     # nothing leaves this PC: Ollama's own online features stay off
   url: http://localhost:11434   # an Ollama installed on the PC (server: external, or auto without the project copy)
   temperature: 0.2
   think: auto                # auto = think on complex questions only; true = always; false = never
-  num_ctx: 32768             # Qwen3 8B's native context. 24576 fits an 8 GB GPU better (see README)
+  num_ctx: auto              # auto = 16384, which fits an 8 GB GPU next to the model (7x faster answers on an
+                             # RTX 3070 than 32768); 32768 on a GPU of 12 GB or more. Or a number, at most 32768.
   num_predict: -1            # -1 = no cap: the model may think until the context is full
   timeout: 900               # seconds to wait for one model reply (thinking can take minutes)
 

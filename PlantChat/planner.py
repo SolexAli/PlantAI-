@@ -298,6 +298,12 @@ def calculate(expression, values):
     return out
 
 
+# questions about a cause: the answer is in other signals than the one the question names
+WHY = re.compile(r"\broot cause\b|\bwhy (?:did|do|does|is|are|was|were|has|have|had|would)\b|\bwhat (?:has |had |is |was )?"
+                 r"caus(?:ed|es|ing)\b|\b(?:cause of|reason for|reason why|explain why)\b|\binvestigat"
+                 r"|\bwhat (?:is|was|went|'s) wrong with\b|\bwhat's wrong with\b", re.I)
+
+
 # -- simple or complex? ------------------------------------------------------------------------
 _COMPLEX = [
     r"\b(?:before|after|around|during|leading up to|ahead of|prior to)\s+(?:each|every|all|the last|the first|"
@@ -305,7 +311,7 @@ _COMPLEX = [
     r"\beach time\b|\bevery time\b|\bwhenever\b",
     r"\bthen (?:check|compare|calculate|find|use|work out|look at|see if|see whether|count|rank)\b|\bafter that\b"
     r"|\bnext,|\bfor each of (?:them|those|these)\b|\busing (?:that|those|these|the result)",
-    r"\broot cause\b|\bwhy did\b|\bwhy does\b|\bwhy is\b|\bwhat caused\b|\bexplain why\b|\binvestigat",
+    WHY.pattern,
     r"\bcompare\b.*\b(?:with|to|against|vs\.?|versus)\b|\bversus\b|\bvs\.?\b|\bpercent(?:age)? change\b|% change",
     r"\bpercentiles?\b|\bdistribution\b|\bhistogram\b|\bP\d{1,2}\b|\bspread\b",
     r"\bexcursions?\b|\bepisodes?\b|\bhow many times\b.*\b(?:above|below|over|under|exceed)",
@@ -332,6 +338,9 @@ def route(question):
     """'scan' for open health-check questions, 'complex' when the question needs several chained steps or
     deeper reasoning, else 'simple'. Returns (mode, reason)."""
     q = question.strip()
+    m = WHY.search(q)
+    if m and not re.search(r"\bhealth ?(?:check|scan|report|status)\b|\bfull scan\b", q, re.I):
+        return "complex", f"a question about a cause: matched {m.group(0)!r}"
     for pat in _SCAN:
         m = re.search(pat, q, re.I)
         if m:

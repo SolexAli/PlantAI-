@@ -7,6 +7,7 @@ Richer function blocks for multi-step questions, and the schemas the model sees 
     distribution      percentiles and a histogram
     change_points     when a signal's level shifted, and by how much
     rank_signals      several signals ranked by one statistic
+    what_changed      every signal of the circuit in one period against just before it, for "why" questions
     compute           arithmetic on earlier results ('$s1.average / $s2.average * 100')
     asset_health      one asset's health check: stops and trips, limits, bad data, frozen tags, and a shift
                       from its own recent baseline (the health scan runs it equipment by equipment)
@@ -273,6 +274,7 @@ class ChainToolbox(Toolbox):
             base = [c["baseline_average"] for c in cells if c["baseline_average"] is not None]
             chg = [c["change_vs_baseline"] for c in cells if c.get("change_vs_baseline") is not None]
             mx = [c["maximum"] for c in cells if c["maximum"] is not None]
+            lv = [c["last_value_before_event"] for c in cells if c["last_value_before_event"] is not None]
             summary.append({
                 "signal": key, "unit": d["unit"], "events": len(cells),
                 "mean_of_window_averages": _round(np.mean(avg)) if avg else None,
@@ -280,7 +282,9 @@ class ChainToolbox(Toolbox):
                 "mean_change_vs_baseline": _round(np.mean(chg)) if chg else None,
                 "events_where_it_rose": int(sum(c > 0 for c in chg)),
                 "events_where_it_fell": int(sum(c < 0 for c in chg)),
+                "mean_of_window_maxima": _round(np.mean(mx)) if mx else None,
                 "highest_window_maximum": _round(max(mx)) if mx else None,
+                "mean_of_last_values_before_event": _round(np.mean(lv)) if lv else None,
             })
         result = {"window": f"{_td_text(tb)} before to {_td_text(ta)} after each event",
                   "baseline": f"the {_td_text(length)} just before each window",
@@ -366,9 +370,18 @@ class ChainToolbox(Toolbox):
                 if r["average"] is not None and first is not None:
                     r["change_vs_first"] = _round(r["average"] - first)
                     r["percent_change_vs_first"] = _round(100 * (r["average"] - first) / abs(first), 1) if first else None
-            table.append({"signal": line.label, "unit": line.unit, "periods": rows})
+            entry = {"signal": line.label, "unit": line.unit, "periods": rows}
+            rated = [r for r in rows if r["average"] is not None]
+            if len(rated) > 1:
+                top, low = max(rated, key=lambda r: r["average"]), min(rated, key=lambda r: r["average"])
+                entry["highest_average"] = f"{top['period']}: {top['average']} {line.unit or ''}".strip()
+                entry["lowest_average"] = f"{low['period']}: {low['average']} {line.unit or ''}".strip()
+                if low["average"]:
+                    entry["highest_over_lowest"] = (f"{_round(top['average'] - low['average'])} {line.unit or ''} = "
+                                                    f"{_round(100 * (top['average'] - low['average']) / abs(low['average']), 1)}%")
+            table.append(entry)
         result = {"compared": [p[0] for p in pers], "signals": table,
-                  "how_to_answer": "changes are against the first period"}
+                  "how_to_answer": "changes are against the first period; best against worst is highest_over_lowest"}
 
         with plt.rc_context(self._style()):
             fig, axes = plt.subplots(1, len(table), figsize=(max(4.5, 3.6 * len(table)), 3.4), squeeze=False)
@@ -739,6 +752,208 @@ class ChainToolbox(Toolbox):
         self.extra = {"findings": findings}
         return out, []
 
+    # -- what_changed -----------------------------------------------------------------------
+    def what_changed(self, start, end=None, baseline=None):
+        """Everything that behaved differently in one period than just before it: each signal of the circuit
+        against its own baseline, stops and trips, frozen and missing values, and what the material links say
+        about it (a unit that lost its feed, more recycle, a changed split). The block for "why" questions."""
+        s, e = self._times(start, end, "*-24h")
+        length = e - s
+        if length < pd.Timedelta("10min"):
+            raise ToolError("The period is too short to compare. Use at least 10 minutes around the moment.")
+        base_len = self._window(baseline, "baseline") if baseline else min(max(length, pd.Timedelta("24h")),
+                                                                           pd.Timedelta("30d"))
+        first = getattr(self.src, "data_start", None)
+        bs = max(s - base_len, first) if first is not None else s - base_len
+        if bs >= s:
+            raise ToolError("There is no history before this period to compare it with.")
+        step = max(pd.Timedelta("1min"), (length / 3000).ceil("1min"))
+        bstep = max(step, ((s - bs) / 3000).ceil("1min"))
+        rows, quiet, events, sensor, states, by_asset = [], [], [], [], [], {}
+
+        for a in self.plant.assets:
+            if not a.attributes:
+                continue
+            prim = a.primary()
+            if prim is not None and (prim.states or prim.normal_range):
+                try:
+                    res, _ = self.find_stops(a.name, start=_fmt_time(s), end=_fmt_time(e))
+                    for ev in self.extra.get("events", res.get("events", [])):
+                        events.append({"asset": a.name, "stopped_at": ev["stopped_at"]
+                                       + (" or earlier (already down when the period began)"
+                                          if ev["stopped_at"] == _fmt_time(s) else ""), "duration": ev["duration"],
+                                       "restarted_at": ("after the end of this period"
+                                                        if ev["restarted_at"] == "still stopped" and e < self.src.now()
+                                                        else ev["restarted_at"]), "cause": ev.get("cause"),
+                                       "peak_before_stop": ev.get("peak_before_stop"),
+                                       "whole_plant": bool(ev.get("whole_circuit_down"))})
+                except ToolError:
+                    pass
+            run_b = self._running_series(a, bs, s, bstep)
+            run_n = self._running_series(a, s, e, step)
+            for x in a.attributes:
+                now_ = self.src.interpolated_values(x.tag, s, e, step)
+                before = self.src.interpolated_values(x.tag, bs, s, bstep)
+                label = f"{a.name} {x.name}"
+                bad = 100 * now_.isna().mean() if len(now_) else 100.0
+                if bad > self.HEALTH["bad_data_percent"]:
+                    sensor.append(f"{label}: {_round(bad, 1)}% of its values are missing or bad in this period "
+                                  "(a data or sensor problem, not a process change)")
+                if x.states:
+                    def share(ser):
+                        return {str(n): _round(100 * (ser == int(k)).mean(), 1) for k, n in x.states.items()}
+                    was, is_ = share(before.dropna()), share(now_.dropna())
+                    states.append({"signal": label, "percent_of_time_before": was, "percent_of_time_in_period": is_})
+                    by_asset.setdefault(a.id, {})["state"] = (label, is_, was)
+                    continue
+                live = now_[run_n.reindex(now_.index).fillna(True).astype(bool)] if run_n is not None else now_
+                base = before[run_b.reindex(before.index).fillna(True).astype(bool)] if run_b is not None else before
+                live, base = live.dropna(), base.dropna()
+                if len(live) >= 5:
+                    n, f0, f1 = self._longest_run(live.diff().abs().fillna(1) == 0)
+                    if n * step >= min(pd.Timedelta(self.HEALTH["frozen_minutes"], "min"), max(length / 2, 10 * step)):
+                        sensor.append(f"{label} was FROZEN at {_round(live[f0], 3)} {x.unit} for {_duration(n * step)} "
+                                      f"({_fmt_time(f0)} to {_fmt_time(f1)}) while the equipment ran: a stuck sensor "
+                                      "or stale tag, so its values there are not real")
+                if len(live) < 3 or len(base) < 10:
+                    continue
+                span = (x.normal_range[1] - x.normal_range[0]) if x.normal_range else 4 * float(base.std() or 0)
+                span = span or abs(float(base.mean())) or 1.0
+                noise = float(base.resample("1h").mean().dropna().std() or 0)
+                noise = noise if noise == noise else 0.0
+                change = float(live.mean() - base.mean())
+                row = {"signal": label, "unit": x.unit, "before": _round(base.mean()), "in_period": _round(live.mean()),
+                       "change": _round(change)}
+                if base.mean():
+                    row["percent"] = _round(100 * change / abs(base.mean()), 1)
+                size = change
+                if length >= pd.Timedelta("3d"):       # a slow drift: what the period ended with counts too
+                    tail = live[live.index >= e - length / 10]
+                    if len(tail) >= 5:
+                        row["at_end_of_period"] = _round(tail.mean())
+                        drift = float(tail.mean() - base.mean())
+                        size = drift if abs(drift) > abs(size) else size
+                score = size / span
+                by_asset.setdefault(a.id, {})[x.name] = (label, score, row)
+                if x is prim:
+                    by_asset[a.id]["_primary"] = (label, score, row)
+                if abs(score) >= 0.12 and abs(size) > 1.2 * noise:
+                    row["direction"] = "up" if size > 0 else "down"
+                    rows.append((abs(score), row, x.tag))
+                else:
+                    quiet.append(label)
+        rows.sort(key=lambda r: -r[0])
+        findings = self._flow_findings(by_asset, events, s, e)
+        period, ref = f"{_fmt_time(s)} to {_fmt_time(e)}", f"{_fmt_time(bs)} to {_fmt_time(s)}"
+        trips = [ev for ev in events if "tripped" in str(ev.get("cause", ""))]
+        whole = [ev for ev in events if ev["whole_plant"]]
+        result = {"period": period, "compared_with": ref + " (just before)"}
+        if findings:
+            result["what_it_points_to"] = findings
+        if sensor:
+            result["sensor_problems"] = sensor[:8]
+        plain = []
+        for who in dict.fromkeys(ev["asset"] for ev in events):
+            own = [ev for ev in events if ev["asset"] == who and ev not in trips]
+            plain += own if len(own) <= 3 else [{"asset": who, "stops": len(own), "first": own[0]["stopped_at"],
+                                                 "last": own[-1]["stopped_at"],
+                                                 "note": "stop-start, or a signal that keeps dropping to about zero"}]
+        result["stops_and_trips"] = (trips + plain)[:12] or "none"
+        if whole and len({ev["asset"] for ev in whole}) > 1:
+            result.setdefault("what_it_points_to", []).insert(
+                0, f"The WHOLE PLANT stopped at {min(ev['stopped_at'] for ev in whole)}: every asset went down "
+                   "together, so no single unit's reading explains it")
+        result["changed_most"] = [r[1] for r in rows[:12]] or "no signal moved clearly away from its level before"
+        if states:
+            result["states"] = states[:12]
+        result["no_clear_change"] = quiet[:30]
+        result["how_to_answer"] = (
+            "Changes are averages while running, against the period just before. Say which way each signal moved, as "
+            "listed. Name the cause that what_it_points_to, stops_and_trips or sensor_problems shows; if they show "
+            "none, describe what moved together and say the data does not prove the cause.")
+        self.extra = {"events": events}
+        return result, ([self._changes_chart(rows[:4], bs, s, e)] if rows else [])
+
+    def _flow_findings(self, by_asset, events, s, e):
+        """What the changes mean along the material links. Uses only the links of the plant model."""
+        name = {a.id: a.name for a in self.plant.assets}
+        kind = {a.id: a.type for a in self.plant.assets}
+        links = self.plant.links
+        prim = {k: v["_primary"] for k, v in by_asset.items() if "_primary" in v}
+        stopped = {ev["asset"] for ev in events}
+        feeders, outs = {}, {}
+        for l in links:
+            if not l.get("recycle"):
+                feeders.setdefault(l["to"], []).append(l["from"])
+                outs.setdefault(l["from"], []).append(l)
+        out = []
+        for ev in events:
+            if "tripped" in str(ev.get("cause", "")):
+                out.append(f"{ev['asset']} TRIPPED at {ev['stopped_at']} ({ev['cause']}), down {ev['duration']}")
+        # a unit that kept running but lost its load while a parallel unit of the same kind took more
+        for aid, (label, score, row) in prim.items():
+            if score > -0.5 or name[aid] in stopped:
+                continue
+            mates = [b for b in prim if b != aid and kind[b] == kind[aid] and prim[b][1] > 0.3]
+            for f in feeders.get(aid, []):
+                st = by_asset.get(f, {}).get("state")
+                where = f" {name[f]} feeds it"
+                if st:
+                    where += (f" and its signal ({st[0]}) read {', '.join(f'{k} {v}%' for k, v in st[1].items() if v)} "
+                              "of the time")
+                    where += (", the same as before, so it may show open while it is really closed or blocked"
+                              if st[1] == st[2] else ", which changed")
+                out.append(f"{name[aid]} kept running but without its usual load: {label} fell from {row['before']} to "
+                           f"{row['in_period']} {row['unit']}"
+                           + (f", while {prim[mates[0]][0]} rose from {prim[mates[0]][2]['before']} to "
+                              f"{prim[mates[0]][2]['in_period']} {prim[mates[0]][2]['unit']}: the feed went to "
+                              f"{name[mates[0]]} instead" if mates else "")
+                           + f". So {name[aid]} was not being fed.{where}: check {name[f]}")
+        # the split at one unit changed: one product stream up, the other down
+        for aid, ls in outs.items():
+            ups = [l for l in ls if l["to"] in prim and prim[l["to"]][1] > 0.15]
+            downs = [l for l in ls if l["to"] in prim and prim[l["to"]][1] < -0.15]
+            if ups and downs and kind[ups[0]["to"]] == kind[downs[0]["to"]] and not feeders.get(ups[0]["to"], [None])[1:]:
+                u, d = prim[ups[0]["to"]], prim[downs[0]["to"]]
+                if "state" in by_asset.get(aid, {}) or u[2]["unit"] != d[2]["unit"]:
+                    continue
+                out.append(f"The split at {name[aid]} changed: {d[0]} fell from {d[2]['before']} to {d[2]['in_period']} "
+                           f"{d[2]['unit']} while {u[0]} rose from {u[2]['before']} to {u[2]['in_period']} {u[2]['unit']}. "
+                           f"Material that should go to {downs[0].get('stream') or name[downs[0]['to']]} went to "
+                           f"{ups[0].get('stream') or name[ups[0]['to']]}: check {name[aid]} for damage (for a screen, a "
+                           "torn or holed deck)")
+        # more recycle: the recycle's source and its destination both up, the final streams flat
+        for l in links:
+            if not l.get("recycle") or l["from"] not in prim or l["to"] not in prim:
+                continue
+            a, b = prim[l["from"]], prim[l["to"]]
+            finals = [prim[o["to"]] for o in outs.get(l["from"], []) if o["to"] in prim]
+            if a[1] > 0.12 and b[1] > 0.12 and finals and all(f[1] < 0.15 for f in finals):
+                mids = feeders.get(l["from"], [])
+                out.append(f"More {l.get('stream') or 'material'} is being recycled from {name[l['from']]} to "
+                           f"{name[l['to']]}: {a[0]} and {b[0]} both rose while what leaves "
+                           f"({', '.join(f[0] for f in finals)}) did not. The circuit carries more load for the same "
+                           f"product, so {' or '.join(name[m] for m in mids) or 'the unit before it'} is making less "
+                           "good product per pass (for compactors, worn or slipping rolls). These signals do not show "
+                           "which one")
+        return out[:8]
+
+    def _changes_chart(self, rows, bs, s, e):
+        with plt.rc_context(self._style()):
+            fig, axes = plt.subplots(len(rows), 1, figsize=(8, 1.5 * len(rows) + 0.6), sharex=True, squeeze=False)
+            t0 = max(bs, s - 2 * (e - s))
+            step = max(pd.Timedelta("1min"), ((e - t0) / 1500).ceil("1min"))
+            for ax, (_, row, tag) in zip(axes[:, 0], rows):
+                ser = self.src.interpolated_values(tag, t0, e, step)
+                ax.plot(ser.index, ser.values, lw=0.9)
+                ax.axvspan(s, e, alpha=0.12, color="tab:orange", lw=0)
+                ax.axhline(row["before"], color="tab:red", ls="--", lw=0.9)
+                ax.set_title(f"{row['signal']} [{row['unit']}]: {row['before']} before, {row['in_period']} in the period",
+                             fontsize=8, loc="left")
+                ax.grid(alpha=0.3)
+            axes[-1, 0].xaxis.set_major_formatter(mdates.ConciseDateFormatter(mdates.AutoDateLocator()))
+            return self._png(fig)
+
     def compute(self, expression, label=None, unit=None, _values=None, _shown=None):
         try:
             value = planner.calculate(expression, _values or {})
@@ -767,6 +982,19 @@ TIME_HELP = T.TIME_HELP + " Or a reference to an earlier step's time, e.g. '$s1.
 SIGNAL_HELP = T.SIGNAL_HELP
 
 ADVANCED_SCHEMAS = [
+    {"type": "function", "function": {
+        "name": "what_changed",
+        "description": "The first block for any 'why', 'what caused', 'root cause' or 'what is wrong' question. Checks "
+                       "EVERY signal of the circuit in one period against the period just before: what moved most, "
+                       "stops and trips, frozen or missing data, valve or gate states, and what the material flow says "
+                       "about the cause. One call covers all equipment.",
+        "parameters": {"type": "object", "properties": {
+            "start": {"type": "string", "description": "Start of the odd period (for one moment: 30 to 60 minutes "
+                                                       "before it). " + TIME_HELP},
+            "end": {"type": "string", "description": "End of the odd period. " + TIME_HELP},
+            "baseline": {"type": "string", "description": "How long before the start to compare with, e.g. '24h', "
+                                                          "'7d'. Leave empty for the default."},
+        }, "required": ["start", "end"]}}},
     {"type": "function", "function": {
         "name": "find_excursions",
         "description": "Find every episode when a signal (or formula) was above or below a limit: start, end, "

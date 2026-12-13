@@ -28,7 +28,7 @@ class OllamaLLM:
         self.timeout = timeout
         self.num_predict = num_predict   # -1 = no cap: the model may think until the context is full
 
-    def _post(self, path, body):
+    def _post(self, path, body, retry=True):
         req = urllib.request.Request(self.url + path, data=json.dumps(body).encode("utf-8"),
                                      headers={"Content-Type": "application/json"})
         try:
@@ -37,6 +37,10 @@ class OllamaLLM:
         except urllib.error.HTTPError as exc:
             raise LLMError(f"Ollama returned {exc.code}: {exc.read().decode('utf-8', 'replace')[:300]}")
         except urllib.error.URLError as exc:
+            server = getattr(self, "server", None)
+            if retry and server is not None and server.bundled:
+                server.start()         # our server is gone (another PlantChat window that started it was closed)
+                return self._post(path, body, retry=False)
             raise LLMError(f"Cannot reach Ollama at {self.url} ({exc.reason}). "
                            "Is the model server running? Restart PlantChat, or run Setup.cmd in the project folder.")
 
@@ -95,10 +99,11 @@ class OllamaLLM:
 
 
 def make_llm(cfg):
+    from model_server import pick_num_ctx
     kind = cfg.get("provider", "ollama").lower()
     if kind == "ollama":
         return OllamaLLM(model=cfg.get("model", "qwen3:8b"), url=cfg.get("url", "http://localhost:11434"),
                          temperature=cfg.get("temperature", 0.2), think=cfg.get("think", "auto"),
-                         num_ctx=cfg.get("num_ctx", 32768), timeout=cfg.get("timeout", 900),
+                         num_ctx=pick_num_ctx(cfg.get("num_ctx", "auto")), timeout=cfg.get("timeout", 900),
                          num_predict=cfg.get("num_predict", -1))
     raise ValueError(f"Unknown LLM provider {kind!r}")

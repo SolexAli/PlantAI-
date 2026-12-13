@@ -147,6 +147,18 @@ METHODS = {
                "within 10 minutes before to 45 minutes after another asset's trip or stop, or a plant-wide stop, "
                "is marked as a knock-on effect of it."),
     ],
+    "what_changed": [
+        (None, "Every signal of the circuit in the period is compared with its own baseline just before it (the same "
+               "length of time, at least 24 hours, at most 30 days, unless given). Averages are taken while the asset "
+               "runs. A signal is listed as changed when the shift is at least 12% of its normal span and larger than "
+               "1.2 times the spread of the baseline's hourly averages; from 3 days up, the last tenth of the period "
+               "counts too, so slow drifts show:"),
+        (r"$\Delta = \bar{x}_{\,\mathrm{period}} - \bar{x}_{\,\mathrm{before}} \qquad "
+         r"\mathrm{changed\ if}\ |\Delta| \geq 0.12\,(hi-lo)\ \mathrm{and}\ |\Delta| > 1.2\,s_{\,\mathrm{hourly\ means}}$", None),
+        (None, "What it points to comes from the material links of the plant model: a running unit that lost its load "
+               "while a parallel one gained it, two outlets of one unit moving in opposite directions, or a recycle "
+               "that rose while the final streams stayed flat. These are pointers to check, not proof."),
+    ],
     "compute": [
         (None, "Plain arithmetic on numbers taken from earlier steps' results ($step.field references). The "
                "result table shows the expression as the model wrote it, the same expression with the numbers "
@@ -171,9 +183,18 @@ def _slug(text, n=40):
 def _text(v):
     if isinstance(v, float):
         return f"{v:.6g}"
+    if isinstance(v, list) and v and all(isinstance(x, str) for x in v):
+        # sentences one under the other, names in a row (not as JSON with brackets and quotes)
+        return "\n".join(v) if any(len(x) > 60 for x in v) else ", ".join(v)
     if isinstance(v, (dict, list)):
         return json.dumps(v, ensure_ascii=False, default=str)
     return "" if v is None else str(v)
+
+
+def _plain(answer):
+    """The answer without Markdown marks (the PDF is plain text)."""
+    text = re.sub(r"^#{1,6}\s*", "", str(answer or ""), flags=re.M)
+    return re.sub(r"(?<!\w)(\*\*|__)(?=\S)(.+?)(?<=\S)\1", r"\2", text)
 
 
 def _thinking_list(thinking):
@@ -353,7 +374,7 @@ def layout(record):
     if tokens:
         items[1][1].append(("Model rounds", f"{len(tokens)} rounds, {sum(t.get('prompt') or 0 for t in tokens)} prompt "
                                             f"+ {sum(t.get('output') or 0 for t in tokens)} output tokens"))
-    items += [("h1", "Answer given"), ("box", record.get("answer", ""))]
+    items += [("h1", "Answer given"), ("box", _plain(record.get("answer", "")))]
 
     if not trace:
         items += [("h1", "Blocks used"),
@@ -556,7 +577,7 @@ def write_pdf(record, path):
             pdf.set_fill_color(246, 246, 243)
             pdf.set_font("mono", "", 7.5)
             pdf.set_text_color(40)
-            pdf.multi_cell(W, 3.8, str(val), fill=True, padding=2.5, new_x="LMARGIN", new_y="NEXT")
+            pdf.multi_cell(W, 3.8, str(val), fill=True, padding=2.5, align="L", new_x="LMARGIN", new_y="NEXT")
             pdf.ln(1.5)
         elif kind == "table":
             title, cols, rows, widths = val
@@ -577,7 +598,7 @@ def write_pdf(record, path):
                            text_align="LEFT") as t:
                 t.row(cols)
                 for r in shown:
-                    t.row([c[:400] for c in r])
+                    t.row([c if len(c) <= 2500 else c[:2500] + " ..." for c in r])
             if len(rows) > len(shown):
                 para(f"... {len(rows) - len(shown)} more rows in record.json", 8, "I", color=grey)
             pdf.ln(2)

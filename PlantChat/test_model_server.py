@@ -8,9 +8,11 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -99,9 +101,14 @@ class TestStore(unittest.TestCase):
     def test_choice_of_server(self):
         empty, full = self.tmp / "empty", make_store(self.tmp / "full")
         cfg = {"model": "qwen3:8b", "url": "http://localhost:11434", "bundled_port": 11435}
-        auto_empty = ms.ModelServer(cfg, models_dir=empty)
+        auto_empty = ms.ModelServer(cfg, models_dir=empty, stores=[])
         self.assertFalse(auto_empty.bundled)                   # no project copy yet: the installed Ollama
         self.assertEqual(auto_empty.url, "http://localhost:11434")
+        # an installed Ollama that has the model: our own server on its files, with our fast settings
+        own = ms.ModelServer(cfg, models_dir=empty, stores=[self.tmp / "none", make_store(self.tmp / "inst")], runtime="x")
+        self.assertEqual((own.borrowed, own.url, own.models_dir),
+                         (True, "http://127.0.0.1:11435", self.tmp / "inst"))
+        self.assertIsNone(own.problem())
         auto_full = ms.ModelServer(cfg, models_dir=full)
         self.assertTrue(auto_full.bundled)
         self.assertEqual(auto_full.url, "http://127.0.0.1:11435")
@@ -112,6 +119,36 @@ class TestStore(unittest.TestCase):
         self.assertIn("Setup.cmd", forced.problem())
         with self.assertRaises(ms.ModelServerError):
             ms.ModelServer(dict(cfg, server="cloud"))
+
+
+    @unittest.skipUnless(os.name == "nt", "Windows job objects")
+    def test_the_servers_children_end_with_it(self):
+        code = ("import subprocess, sys, time; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']);"
+                "print(p.pid, flush=True); time.sleep(60)")
+        proc = subprocess.Popen([sys.executable, "-c", "input(); exec(" + repr(code) + ")"], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, text=True)
+        job = ms.tie_to_this_process(proc)
+        self.assertTrue(job)
+        proc.stdin.write("\n")
+        proc.stdin.flush()
+        child = proc.stdout.readline().strip()
+        listed = lambda: child in subprocess.run(["tasklist", "/FI", f"PID eq {child}"], capture_output=True, text=True).stdout
+        self.assertTrue(listed())
+        proc.terminate()
+        proc.wait(10)
+        ms.close_job(job)
+        end = time.time() + 10
+        while listed() and time.time() < end:
+            time.sleep(0.2)
+        self.assertFalse(listed(), "the model process stayed behind")
+        proc.stdin.close()
+        proc.stdout.close()
+
+    def test_context_size_fits_the_gpu(self):
+        self.assertEqual(ms.pick_num_ctx("auto", gpu_gb=8), 16384)      # RTX 3070
+        self.assertEqual(ms.pick_num_ctx("auto", gpu_gb=0), 16384)      # laptop without a GPU
+        self.assertEqual(ms.pick_num_ctx("auto", gpu_gb=16), 32768)
+        self.assertEqual(ms.pick_num_ctx(24576, gpu_gb=8), 24576)       # a number in the config wins
 
 
 class TestServer(unittest.TestCase):

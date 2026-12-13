@@ -474,15 +474,42 @@ def main():
             pass
         return
 
-    import webview  # pywebview: a native window around the same page (Edge WebView2 on Windows)
-    win = cfg.get("window", {})
-    bg = "#1a1b1e" if win.get("dark", True) else "#f7f7f5"
-    webview.create_window("PlantChat", page, width=win.get("width", 1280), height=win.get("height", 820),
-                          min_size=(760, 560), on_top=win.get("on_top", False), background_color=bg,
-                          maximized=win.get("maximized", True))
-    webview.start()
+    try:
+        import webview  # pywebview: a native window around the same page (Edge WebView2 on Windows)
+        win = cfg.get("window", {})
+        bg = "#1a1b1e" if win.get("dark", True) else "#f7f7f5"
+        webview.create_window("PlantChat", page, width=win.get("width", 1280), height=win.get("height", 820),
+                              min_size=(760, 560), on_top=win.get("on_top", False), background_color=bg,
+                              maximized=win.get("maximized", True))
+        webview.start()
+    except Exception as exc:      # e.g. WebView2 missing or blocked on a managed PC: the browser works the same
+        webbrowser.open(page)
+        tell(f"PlantChat could not open its own window ({type(exc).__name__}: {exc}), so it is open in your web "
+             f"browser instead:\n\n{page}\n\nKeep this message open while you use it. Click OK to stop PlantChat.")
     server.shutdown()
 
 
+def tell(text):
+    """A message the user sees, also when started without a console (pythonw). Waits until it is closed."""
+    print(text)
+    if os.name == "nt":
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, text, "PlantChat", 0x40)
+
+
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        # started by a double-click there is no console: without this the app would just not appear
+        import traceback
+        text = traceback.format_exc()
+        log = HERE.parent / "runtime" / "plantchat-error.log"
+        try:
+            log.parent.mkdir(exist_ok=True)
+            log.write_text(text, encoding="utf-8")
+        except OSError:
+            pass
+        if sys.stdout is None:
+            tell(f"PlantChat could not start.\n\n{text[-900:]}\n\nDetails: {log}")
+        raise

@@ -17,7 +17,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from app import build  # noqa: E402
+from app import build, start_model  # noqa: E402
+
+DEMO = HERE.parent / "PlantData" / "demo" / "plant.yaml"     # whatever circuit is picked in the app
 
 QUESTIONS = [
     "What happened to compactor 2 amps in the hour before each compactor 2 trip? Did they rise first?",
@@ -38,7 +40,8 @@ def main():
     out_file = Path(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].isdigit() else HERE / "try_chains_results.json"
     pick = [int(a) for a in sys.argv[1:] if a.isdigit()]
     qs = [(i, q) for i, q in enumerate(QUESTIONS, 1) if not pick or i in pick]
-    cfg, agent, llm = build()
+    cfg, agent, llm = build(plant_file=DEMO)
+    start_model(llm)
     llm.check()
     print(f"model {llm.model}, num_ctx {llm.num_ctx}, think {llm.think}, mode {agent.mode}")
     results = []

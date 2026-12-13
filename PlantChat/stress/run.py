@@ -17,7 +17,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from app import build  # noqa: E402
+from app import build, start_model  # noqa: E402
+
+DEMO = HERE.parents[1] / "PlantData" / "demo" / "plant.yaml"     # whatever circuit is picked in the app
 
 
 def main():
@@ -26,7 +28,8 @@ def main():
     questions = json.loads(qfile.read_text(encoding="utf-8"))
     if only:
         questions = [q for q in questions if q["id"] in only]
-    cfg, agent, llm = build()
+    cfg, agent, llm = build(plant_file=DEMO)
+    start_model(llm)
     llm.check()
     results = []
     for q in questions:

@@ -9,6 +9,7 @@ Every block returns (result_for_llm: dict, charts: list[png_bytes]).
 Charts go straight to the chat window and are never sent to the LLM.
 """
 
+import dataclasses
 import io
 import re
 
@@ -644,6 +645,11 @@ class Toolbox:
         table = pd.DataFrame({"AVERAGE": g.mean(), "MINIMUM": g.min(), "MAXIMUM": g.max()})
         rows = [{"from": _fmt_time(max(t, s)), "average": _round(r.AVERAGE), "minimum": _round(r.MINIMUM),
                  "maximum": _round(r.MAXIMUM)} for t, r in table.iterrows() if t < e]
+        if "total_over_period" in whole and not str(whole["total_over_period"]).startswith("none"):
+            # a rate per hour (t/h): the amount made in each interval, same rule as the whole period
+            per_h, mass = self._step_minutes(line.series) / 60, line.unit.split("/")[0].strip()
+            for row, (t, hours) in zip(rows, (g.size() * per_h).items()):
+                row["total"] = f"{_round(table.loc[t, 'AVERAGE'] * hours, 1)} {mass}"
         valid_rows = [r for r in rows if r["average"] is not None and not pd.isna(r["average"])]
         ranked = ({"highest_average": {"from": max(valid_rows, key=lambda r: r["average"])["from"],
                                         "average": max(valid_rows, key=lambda r: r["average"])["average"]},
@@ -664,6 +670,7 @@ class Toolbox:
                "how_to_answer": ("the user asked per interval: list every row (from, and the figure asked for). For "
                                  "'which day/week/month had the highest or lowest average' use highest_average or "
                                  "lowest_average: whole_period maximum is a single minute, not an interval. For "
+                                 "tonnes (an amount) list each row's total, not its average rate. For "
                                  "'how many days were above/below X' use intervals_with_average_above/below_X")}
         for k in ("running_only", "days", "unit_conversion", "note"):
             if k in whole:
@@ -688,7 +695,12 @@ class Toolbox:
         factor, offset = rule
         line.series = line.series * factor + offset
         old = line.unit
-        line.unit, line.attribute = unit, None
+        line.unit, a = unit, line.attribute
+        if a is not None:            # its limits in the new unit too, so nobody has to convert them in their head
+            conv = lambda v: round(v * factor + offset, 1 if abs(v * factor) >= 100 else 2)
+            line.attribute = dataclasses.replace(
+                a, unit=unit, normal_range=[conv(v) for v in a.normal_range] if a.normal_range else None,
+                trip_high=conv(a.trip_high) if a.trip_high is not None else None)
         return f"converted from {old} to {unit}: value x {factor:g}" + (f" + {offset:g}" if offset else "")
 
     # -- block 3: stops and trips -----------------------------------------------
@@ -1047,6 +1059,9 @@ class Toolbox:
         names = [ln.label for ln in lx]
         if len(set(names)) < len(names):
             raise ToolError("The same input is listed twice.")
+        if ly.label in names:
+            raise ToolError(f"{ly.label} is the output, so it cannot also be an input (the fit would be perfect and mean "
+                            "nothing). Call again with it left out of inputs.")
         X = df[[f"c{i}" for i in range(len(lx))]].set_axis(names, axis=1)
         try:
             r = an.regression(X, df[f"c{len(lx)}"])

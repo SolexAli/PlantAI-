@@ -161,6 +161,55 @@ class TestChainBlocks(unittest.TestCase):
 
 
 @unittest.skipUnless(EVENTS.exists(), "run PlantData/demo/simulate.py first")
+class TestWhatChanged(unittest.TestCase):
+    """The block for "why" questions, against planted events (PlantData/data/events.csv)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tb = ChainToolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))
+
+    def points(self, start, end):
+        r, charts = self.tb.call("what_changed", start=start, end=end)
+        return r, " ".join(r.get("what_it_points_to", [])), charts
+
+    def test_stuck_gate(self):
+        r, text, charts = self.points("2026-11-26 23:30", "2026-11-27 02:30")
+        self.assertIn("Compactor 2 was not being fed", text)
+        self.assertIn("check Gate 2", text)
+        self.assertEqual(len(charts), 1)
+
+    def test_torn_deck(self):
+        self.assertIn("The split at Screen changed", self.points("2026-06-22", "2026-06-22")[1])
+
+    def test_whole_plant_stop(self):
+        self.assertIn("WHOLE PLANT", self.points("2026-10-31 04:00", "2026-10-31 05:00")[1])
+
+    def test_trip(self):
+        self.assertIn("Compactor 1 TRIPPED at 2026-06-10 09:36", self.points("2026-06-10", "2026-06-10")[1])
+
+    def test_frozen_sensor(self):
+        r = self.points("2026-09-30 22:00", "2026-10-01 01:00")[0]
+        self.assertIn("FROZEN", " ".join(r["sensor_problems"]))
+
+    def test_slow_loss_of_compaction(self):
+        self.assertIn("is being recycled", self.points("2026-09-16", "2026-10-13")[1])
+
+    def test_pressure_loss_direction(self):
+        r = self.points("2026-07-19", "2026-07-19")[0]
+        moved = {c["signal"]: c["direction"] for c in r["changed_most"]}
+        self.assertEqual((moved["Compactor 1 Pressure"], moved["Compactor 1 Gap"]), ("down", "up"))
+
+    def test_quiet_day_points_nowhere(self):
+        r, text, _ = self.points("2026-11-10", "2026-11-10")
+        self.assertEqual(text, "")
+
+    def test_why_questions_route(self):
+        import planner
+        for q in ("Why were compactor 2 amps so low yesterday?", "What caused the high product tph?",
+                  "The signal looked odd. What is wrong with it?", "What is the root cause of the trip?"):
+            self.assertEqual(planner.route(q)[0], "complex", q)
+
+
 class TestChainAgent(unittest.TestCase):
     def _agent(self, replies, mode="auto"):
         tb = ChainToolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))

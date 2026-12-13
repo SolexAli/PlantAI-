@@ -120,6 +120,9 @@ blocks give it, in which order, and what each step passes to the next. Then:
     {{"id": "amps", "block": "event_window", "args": {{"signals": ["compactor 2 amps"], "times": "$trips.events", "before": "1h"}}}}]}}
   Every step is checked before anything runs. If a step fails, fix it and send only the steps still to do:
   they can use the finished ones.
+- "Why ...", "what caused ...", "root cause", "what is wrong with ..." = call what_changed FIRST with the period the
+  user named (it looks at every signal of the circuit at once), then at most one or two more blocks if something is
+  still open. Report its directions exactly (a signal listed as down went down) and name the cause it points to.
 - More blocks for this: find_excursions (every episode above/below a limit), event_window (signals around
   many events, against a baseline), compare_periods (2 to 8 periods side by side), distribution
   (percentiles), change_points (level shifts), rank_signals (which is highest), and compute.
@@ -191,6 +194,18 @@ _ASKED = {
                 r"(?:hour|day|week|month|shift)|breakdown|table|\blist\b|day by day|for each",
     "only_trips": r"\btrip",
 }
+_WINDOW = r"(\d+(?:\.\d+)?\s*-?\s*(?:minutes?|mins?|hours?|hrs?|h|days?|d))\b"
+_ROLLING = re.compile(_WINDOW + r"\s*(?:rolling|moving|running)\s+(?:average|avg|mean)|(?:rolling|moving)\s+(?:average|avg|mean)"
+                      r"(?:\s+(?:of|over|with|using)?\s*(?:a\s+)?" + _WINDOW + r")?", re.I)
+_SMOOTHABLE = ("trend", "statistics", "correlate", "regression", "compare_fits")
+
+
+def _window_text(text):
+    """'15 minute' -> '15min', '1 hour' -> '1h'."""
+    n, unit = re.match(r"([\d.]+)[\s-]*([a-z]+)", text.strip().lower()).groups()
+    return n + {"m": "min", "h": "h", "d": "d"}[unit[0]]
+
+
 _PROMISE = re.compile(r"\b(?:let me|i will|i'll|i am going to|i'm going to)\b[^.\n]*\b(?:fetch|retriev|get|check|"
                       r"calculat|perform|look|pull|run|provide|find|comput)", re.I)
 _CLOCK = re.compile(r"\b(\d{1,2}):(\d{2})\s*(?:to|-|until|till|and)\s*(\d{1,2}):(\d{2})")
@@ -382,14 +397,31 @@ class Agent:
         low = " " + re.sub(r"[^\w%/ ]", " ", str(text).lower()) + " "
         return {w for w in vocab if f" {w} " in low}
 
+    def _with_previous(self, question):
+        """'And compactor 2?' continues the question before it ('when did compactor 1 last trip?'): the words of
+        both count as what the user asked for."""
+        if not (re.match(r"\W*(?:and|what about|how about|same|also|now)\b", question, re.I)
+                or len(question.split()) <= 4):
+            return question
+        users = [m["content"] for m in self.messages[1:] if m.get("role") == "user"
+                 and not m["content"].startswith("CHECK (automatic") and m["content"] != question]
+        return f"{users[-1]} {question}" if users else question
+
     def _guard(self, name, args, question):
         """Checks of one call against the user's own words. Returns notes; raises ToolError to refuse."""
         notes = []
+        said = self._with_previous(question)
         for key, pattern in _ASKED.items():
-            if args.get(key) and not re.search(pattern, question, flags=re.I) and name in (
-                    "statistics", "trend", "find_stops"):
+            if args.get(key) and not re.search(pattern, said, flags=re.I) and name in (
+                    "statistics", "trend", "find_stops", "compare_periods", "distribution", "rank_signals"):
                 args.pop(key)
                 notes.append(f"{key} was left out because the user did not ask for it")
+        rolling = _ROLLING.search(question)
+        if rolling and name in _SMOOTHABLE and not args.get("smoothing"):
+            window = next((w for w in rolling.groups() if w), None)
+            raise ToolError("The user asked for a rolling average, but this call has no smoothing"
+                            + (f". Call again with smoothing='{_window_text(window)}'" if window else "")
+                            + " (and no interval: that gives separate averages per block of time, not a rolling one).")
         if "start" in args or "end" in args or "at" in args:
             self._check_period(name, args, question)
         if name == "statistics" and args.get("above") not in (None, "") and re.search(r"trip\s*limit", question, re.I):
@@ -406,7 +438,9 @@ class Agent:
             if (h1, m1) > (h2, m2) and not re.search(r"overnight|next day|night|previous|before", question, re.I):
                 raise ToolError(f"The user wrote {clock.group(0)!r}: the end time is before the start time. Do not "
                                 "swap or guess. Ask the user whether they mean overnight or the other way round.")
-        if name in ("trend", "statistics", "find_excursions", "distribution", "change_points"):
+        # a "why" question is answered by other measurements than the one it names
+        if name in ("trend", "statistics", "find_excursions", "distribution", "change_points") \
+                and not planner.WHY.search(question):
             asked = self._measure_words(question)
             texts = args.get("signals") if name == "trend" else [args.get("signal")]
             have = set()
@@ -440,6 +474,12 @@ class Agent:
             raise ToolError(f"The user's date or time {bad!r} does not exist. Do not use a nearby date: ask the user which "
                             "date they mean.")
         today = self.tb.src.now().normalize()
+        back = re.search(r"\b(?:(\d+)\s+)?(hour|day|week|month)s?\s+before\s+(?:that|then|those|it)\b", q)
+        if back and name in ("statistics", "trend", "distribution", "correlate") and e >= self.tb.src.now():
+            n = f"{back.group(1) or 1} {back.group(2)}s" if back.group(1) else f"{back.group(2)}"
+            raise ToolError(f"'The {n} before that' ends where the period of the previous answer started, not now. Call "
+                            "again with that end: after an answer about '*-7d' to '*', the 7 days before are "
+                            "start '*-14d', end '*-7d'.")
         if re.search(r"\byesterday\b", q):
             y = today - pd.Timedelta("1D")
             if s.normalize() != y and not re.search(r"\d{4}-\d{2}-\d{2}", q):

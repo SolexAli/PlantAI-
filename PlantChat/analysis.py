@@ -236,14 +236,23 @@ def lag_scan(x, y, step, max_lag):
     if k_max < 1:
         raise AnalysisError(f"max lag {max_lag} is shorter than the data step {step}.")
     k_step = max(1, k_max // 60)        # at most ~120 lags tried
-    rows = []
-    for k in range(-k_max, k_max + 1, k_step):
-        xs, ys = _clean_pair(x.shift(k), y)
-        if len(xs) >= 10 and xs.std() > 0 and ys.std() > 0:
-            rows.append((k * step, float(np.corrcoef(xs, ys)[0, 1])))
+
+    def scan(ks):
+        out = []
+        for k in ks:
+            xs, ys = _clean_pair(x.shift(k), y)
+            if len(xs) >= 10 and xs.std() > 0 and ys.std() > 0:
+                out.append((k * step, float(np.corrcoef(xs, ys)[0, 1])))
+        return out
+    rows = scan(range(-k_max, k_max + 1, k_step))
     if not rows:
         raise AnalysisError("Not enough overlapping data to test lags.")
     best = max(rows, key=lambda t: abs(t[1]))
+    if k_step > 1:                      # the scan skipped lags: look at every one next to the best
+        mid = int(best[0] / step)
+        near = range(max(-k_max, mid - k_step + 1), min(k_max, mid + k_step - 1) + 1)
+        rows = sorted(rows + scan([k for k in near if k != mid]), key=lambda t: t[0])
+        best = max(rows, key=lambda t: abs(t[1]))
     return best[0], best[1], rows
 
 
