@@ -305,6 +305,8 @@ WHY = re.compile(r"\broot cause\b|\bwhy (?:did|do|does|is|are|was|were|has|have|
 
 
 # -- simple or complex? ------------------------------------------------------------------------
+_MONTH = (r"(?:january|february|march|april|may|june|july|august|september|october|november|december)"
+          r"(?:\s+\d{4})?")
 _COMPLEX = [
     r"\b(?:before|after|around|during|leading up to|ahead of|prior to)\s+(?:each|every|all|the last|the first|"
     r"the latest|those|these|the)\s+(?:[\w-]+\s+){0,3}(?:trips?|stops?|events?|excursions?|shutdowns?|outages?|spikes?)",
@@ -313,6 +315,7 @@ _COMPLEX = [
     r"|\bnext,|\bfor each of (?:them|those|these)\b|\busing (?:that|those|these|the result)",
     WHY.pattern,
     r"\bcompare\b.*\b(?:with|to|against|vs\.?|versus)\b|\bversus\b|\bvs\.?\b|\bpercent(?:age)? change\b|% change",
+    rf"\bcompare\b.*\b{_MONTH}\b.*\band\s+{_MONTH}\b",
     r"\bpercentiles?\b|\bdistribution\b|\bhistogram\b|\bP\d{1,2}\b|\bspread\b",
     r"\bexcursions?\b|\bepisodes?\b|\bhow many times\b.*\b(?:above|below|over|under|exceed)",
     r"\bwhen (?:was|were|did)\b.*\b(?:above|below|over|under|exceed)", r"\bstep change\b|\blevel shift\b|"

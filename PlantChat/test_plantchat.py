@@ -515,6 +515,22 @@ class TestAgent(unittest.TestCase):
             ag._guard("compare_periods", args, q)
             self.assertEqual("running_only" in args, kept)
 
+    def test_b87_a_year_counts_for_every_month_of_a_list(self):
+        tb = Toolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))
+        ag = Agent(FakeLLM([]), tb)
+        call = lambda q, a, b: ag._guard("statistics", {"signal": "elevator amps", "start": a, "end": b}, q)
+        for q in ("Compare the average elevator amps of August and September 2026",
+                  "Compare the average elevator amps of July, August and September 2026"):
+            call(q, "2026-08-01", "2026-08-31")
+            call(q, "2026-09-01", "2026-09-30")
+            with self.assertRaises(ToolError):
+                call(q, "2026-08-01", "2026-09-30")
+            with self.assertRaises(ToolError):
+                call(q, "2026-09-01", "2026-09-15")
+        call("Average elevator amps from August to September 2026", "2026-08-01", "2026-09-30")
+        with self.assertRaises(ToolError):
+            call("Average elevator amps in September 2026", "2026-08-01", "2026-08-31")
+
     def test_b79_normal_range_follows_the_unit(self):
         tb = Toolbox(PLANT, get_source(HERE.parent / "PlantData" / "config.yaml"))
         r = tb.call("statistics", signal="compactor 1 pressure", start="*-1d", unit="psi")[0]

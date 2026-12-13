@@ -46,7 +46,7 @@ the window opens (the dot at the bottom of the sidebar turns green when it's rea
 .venv\Scripts\python.exe PlantChat\app.py --ask "when did compactor 2 trip?"
 ```
 
-Under each answer, "Plan" shows which blocks the model called and with what arguments.
+Under each answer, the "steps" button shows which blocks the model called and with what arguments.
 
 ## Artifacts: a calculation report for every answer
 

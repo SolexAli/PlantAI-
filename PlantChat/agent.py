@@ -537,7 +537,13 @@ class Agent:
         if re.search(_NARROWER, q):
             return
         wants = []
-        for m in re.finditer(r"\b(" + "|".join(_MONTH_NAMES) + r")\s+((?:19|20)\d\d)\b", q):
+        # "August and September 2026": the year counts for every month of the list (B87)
+        names = "|".join(_MONTH_NAMES)
+        shared = re.compile(rf"\b({names})(\s*(?:,|&|,?\s*\b(?:and|or|to|vs\.?|versus|with|against|until|through))\s*)"
+                            rf"(?=(?:{names})\s+((?:19|20)\d\d)\b)")
+        while shared.search(q):
+            q = shared.sub(lambda m: f"{m.group(1)} {m.group(3)}{m.group(2)}", q)
+        for m in re.finditer(rf"\b({names})\s+((?:19|20)\d\d)\b", q):
             a = pd.Timestamp(f"{m.group(2)}-{_MONTH_NAMES.index(m.group(1)) + 1:02d}-01", tz=s.tz)
             wants.append((a, a + pd.DateOffset(months=1), f"{m.group(1).title()} {m.group(2)}"))
         if not wants and not re.search("|".join(_MONTH_NAMES), q):
@@ -545,6 +551,11 @@ class Agent:
             for y in dict.fromkeys(years):
                 a = pd.Timestamp(f"{y}-01-01", tz=s.tz)
                 wants.append((a, a + pd.DateOffset(years=1), y))
+        if len(wants) > 1 and not re.search(r"\bcompar", q) and re.search(
+                rf"\b(?:{names})\s+\d{{4}}\s*(?:to|until|through)\s+(?:{names})\b", q):     # "from August to October 2026" is one period
+            a, b = min(w[0] for w in wants), max(w[1] for w in wants)
+            if s == a and e == min(b, self.tb.src.now()):
+                return
         if wants:
             self._must_match(wants, s, e)
 

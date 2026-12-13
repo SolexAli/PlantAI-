@@ -10,7 +10,7 @@ folder in your user profile, and deleting that folder removes it.
    it starts the model, asks one question and says whether the graphics card is used.
 3. Start "Start PlantChat.cmd" in that PlantAI folder.
 
-Needs: 64-bit Windows 10 or 11, 16 GB of memory, about 14 GB of free disk space while
+Needs: 64-bit Windows 10 or 11, 16 GB of memory, about 16 GB of free disk space while
 unpacking (7 GB for the downloads, 8 GB afterwards; the downloads can be deleted).
 An NVIDIA card with 8 GB, such as an RTX 3070, is found and used by itself. Without one it
 runs on the processor: it works, but answers take minutes.

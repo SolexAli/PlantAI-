@@ -71,7 +71,7 @@ echo %LACK% is not in this folder. Download every file of the release into one f
 goto :end
 :failed
 echo.
-echo That step failed (see the message above). Common causes: not enough disk space (about 14 GB while unpacking),
+echo That step failed (see the message above). Common causes: not enough disk space (about 16 GB while unpacking),
 echo or company rules that block programs in your user folder. In that case try another folder, for example:
 echo   UNPACK.cmd D:\Tools
 :end
