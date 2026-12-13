@@ -1,0 +1,33 @@
+PlantAI work package
+====================
+
+For a Windows PC where you have no admin rights. Nothing is installed: everything goes into one
+folder in your user profile, and deleting that folder removes it.
+
+1. Download EVERY file of this release into one folder (about 7 GB). Not into OneDrive.
+2. Double-click UNPACK.cmd. If Windows shows "Windows protected your PC", choose
+   More info > Run anyway. It unpacks to C:\Users\<you>\PlantAI and then checks itself:
+   it starts the model, asks one question and says whether the graphics card is used.
+3. Start "Start PlantChat.cmd" in that PlantAI folder.
+
+Needs: 64-bit Windows 10 or 11, 16 GB of memory, about 14 GB of free disk space while
+unpacking (7 GB for the downloads, 8 GB afterwards; the downloads can be deleted).
+An NVIDIA card with 8 GB, such as an RTX 3070, is found and used by itself. Without one it
+runs on the processor: it works, but answers take minutes.
+
+What can stop it on a company PC
+  * Company rules that block programs in your user folder (AppLocker, WDAC). Then Windows says
+    the program "is blocked by your administrator". Only IT can allow it. The programs are
+    runtime\python\python.exe and pythonw.exe (signed by the Python Software Foundation) and
+    runtime\ollama\ollama.exe (signed by Ollama).
+  * PI: PlantChat reads PI through the PI AF SDK, which comes with PI AF Client or PI System
+    Explorer and has to be installed by IT. Without it PlantChat shows the demo data.
+
+What it does on the PC
+  * Everything runs on the PC itself. The app and the model server listen on 127.0.0.1 only,
+    so other PCs cannot reach them and no firewall question appears.
+  * It only reads from PI, it never writes.
+  * No Windows service, no registry or PATH changes, nothing runs after you close it.
+
+Update later: download the new PlantAI-app.zip and UNPACK.cmd into a folder and run UNPACK.cmd.
+Your circuits and settings stay. More: WORK_PACKAGE.md in the PlantAI folder.

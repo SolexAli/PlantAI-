@@ -1,5 +1,8 @@
 # Setup: one folder that runs on its own
 
+**Work laptop without admin rights or Python?** Use the ready-made package instead:
+[WORK_PACKAGE.md](../WORK_PACKAGE.md). This page is about setting up a PC with Python.
+
 PlantChat's AI model and the program that runs it live **inside the project folder**, so
 one folder is all a PC needs. Nothing is installed in Windows, nothing goes in the user
 profile, no admin rights are needed:
@@ -69,9 +72,9 @@ joined the same way. Because the repository is private, the download needs your 
 
 | key | default | meaning |
 |---|---|---|
-| `server` | `auto` | `auto`: the project copy if Setup.cmd has filled it, else an Ollama installed on the PC at `url`. `bundled`: always the project copy. `external`: only `url`. |
+| `server` | `auto` | `auto`: the project copy if Setup.cmd has filled it, else our own server on the program and model of an Ollama installed on the PC, else the Ollama at `url`. `bundled`: always the project copy. `external`: only `url`. |
 | `bundled_port` | `11435` | port of the project's own server |
-| `server_env` | flash attention, q8_0 KV cache | settings for the project's own server (less RAM for the 32k context) |
+| `server_env` | flash attention, q8_0 KV cache | settings for the project's own server (so the model fits an 8 GB card) |
 | `url` | `http://localhost:11434` | an Ollama installed on the PC |
 
 `python PlantChat\model_server.py` shows which server and model the app would use;

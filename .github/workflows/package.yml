@@ -1,0 +1,43 @@
+# Builds the no-admin work package (setup/make_package.py) and attaches it to a GitHub Release.
+# Runs when setup/PACKAGE_VERSION changes, or by hand (Actions > Work package > Run workflow).
+name: Work package
+
+on:
+  push:
+    paths: [setup/PACKAGE_VERSION]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: work-package
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the files
+        shell: bash
+        run: |
+          mkdir -p /c/pkg
+          python -u setup/make_package.py --out C:/pkg
+      - name: Try the app zip without the model
+        shell: bash
+        run: |
+          mkdir -p /c/try && cd /c/try && /c/Windows/System32/tar.exe -xf C:/pkg/PlantAI-app.zip
+          cd PlantAI && PATH=/c/Windows/System32 runtime/python/python.exe PlantChat/test_chaining.py
+          rm -rf /c/try
+      - name: Attach them to a release
+        shell: bash
+        run: |
+          v="work-package-v$(tr -d ' \r\n' < setup/PACKAGE_VERSION)"
+          gh release view "$v" >/dev/null 2>&1 || gh release create "$v" --draft --target "$GITHUB_SHA" \
+            --title "PlantAI work package v$(tr -d ' \r\n' < setup/PACKAGE_VERSION)" --notes-file setup/READ-ME-FIRST.txt
+          for f in /c/pkg/*; do gh release upload "$v" "$f" --clobber; done
+          gh release edit "$v" --draft=false
