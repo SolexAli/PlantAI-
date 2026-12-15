@@ -4,7 +4,7 @@ Run a set of questions through the real model and show which blocks it picked.
     python PlantChat/try_questions.py                 # the built-in analysis questions
     python PlantChat/try_questions.py questions.txt   # one question per line
 
-Needs Ollama running with the model in config.yaml. Each question starts a fresh
+Needs the model server (started by PlantChat, or python PlantChat/model_server.py --serve). Each question starts a fresh
 chat. Prints the tool calls, whether they ran, the answer and the time taken, and
 a summary of which questions used the expected block.
 """

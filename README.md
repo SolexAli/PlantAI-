@@ -1,9 +1,9 @@
 # PlantAI
 
 PlantChat is a chat window that answers questions about the plant from PI history. A local AI
-model (Qwen3 8B) picks the calculation, Python does the maths, and everything runs on your own PC.
+model (OpenAI's open-weight gpt-oss-20b) picks the calculation, Python does the maths, and everything runs on your own PC.
 
-**On this page:** [Download](#1-download) · [Unpack](#2-unpack) · [Start](#3-start-plantchat) ·
+**On this page:** [Get the folder](#1-get-the-folder) · [Unzip and check](#2-unzip-and-check) · [Start](#3-start-plantchat) ·
 [Connect to PI](#4-connect-to-pi) · [Set up your circuit](#5-set-up-your-circuit) ·
 [Ask questions](#6-ask-questions) · [Troubleshooting](#troubleshooting) ·
 [Update or remove](#update-or-remove)
@@ -13,44 +13,28 @@ installed: everything goes into one folder in your user profile.
 
 ## What you need
 
-- 64-bit Windows 10 or 11, 16 GB of memory, and about 16 GB of free disk space. It uses about 8 GB
-  once you delete the downloads.
-- A GitHub account that can open this private repository.
-- Best with an NVIDIA card with 8 GB, such as an RTX 3070. PlantChat finds it by itself. Without
-  one it still works, but slowly (see [Ask questions](#6-ask-questions)).
+- 64-bit Windows 10 or 11, 16 GB of memory (32 GB is better), and about 27 GB of free disk space
+  while unzipping (the zip is about 13 GB; you can delete it afterwards).
+- No graphics card needed: the model runs on the processor. An NVIDIA card makes it faster when the
+  folder also has `runtime\llama-cuda` (see [WORK_PACKAGE.md](WORK_PACKAGE.md)).
 - For real plant data: **PI AF Client**, which IT has to install. Without it you get demo data, so
   you can try everything else first.
 
-## 1. Download
+## 1. Get the folder
 
-1. Sign in to GitHub. The repository is private, so without signing in you get a "404" page.
-2. Open [Releases](https://github.com/SolexAli/PlantAI-/releases) and pick the newest
-   **PlantAI work package**.
-3. Download all of these files into **one** folder, for example `Downloads\PlantAI-files`. Don't use
-   a OneDrive folder. Together they are about 7 GB.
+PlantAI travels as one zip, `PlantAI-work-<date>.zip`, that holds the whole folder: PlantChat, its own
+Python, the program that runs the model (llama.cpp's `llama-server`) and the model itself. It is made
+on a PC with internet ([WORK_PACKAGE.md](WORK_PACKAGE.md)) and carried over on Google Drive or a USB
+disk. Download it into a normal folder, not OneDrive.
 
-| File | What it is |
-|---|---|
-| `PlantAI-app.zip` | PlantChat, its own Python and the demo data |
-| `ollama-windows-amd64.zip` | the program that runs the AI model |
-| `PlantAI-model.001`, `.002`, `.003` | the AI model, in three parts |
-| `UNPACK.cmd` | puts it all together |
-| `READ-ME-FIRST.txt` | a short version of these steps |
+## 2. Unzip and check
 
-You don't need the two "Source code" files that GitHub adds. Don't unzip anything yourself.
-
-## 2. Unpack
-
-1. Double-click **`UNPACK.cmd`**. If Windows says "Windows protected your PC", choose
-   **More info**, then **Run anyway**.
-2. Wait a few minutes. It puts everything in `C:\Users\<you>\PlantAI`, checks that the model was not
-   damaged in the download, then starts it and asks one question.
-3. Read the last lines. You want to see **Ready**, and on a PC with an NVIDIA card a line such as
-   `100% of the model on the graphics card`. It also says whether this PC has the PI software.
-4. You can now delete the downloaded files.
-
-To use another folder, open a Command Prompt in the download folder and run `UNPACK.cmd D:\Tools`.
-That makes `D:\Tools\PlantAI`.
+1. Right-click the zip > **Extract All**, into for example `C:\Users\<you>`. That makes
+   `C:\Users\<you>\PlantAI`. (Or from a Command Prompt: `tar -xf PlantAI-work-<date>.zip`.)
+2. Double-click **`Check PlantAI.cmd`** in the `PlantAI` folder. If Windows says "Windows protected
+   your PC", choose **More info**, then **Run anyway**. It loads the model (a minute or two), asks it
+   one question and says how fast it answers, and whether this PC has the PI software.
+3. You can now delete the zip.
 
 ## 3. Start PlantChat
 
@@ -120,14 +104,10 @@ of the sidebar.
 | a cause | *Why were compactor 2 amps so low last night?* |
 | a health scan | *Anything abnormal in the last 7 days?* |
 
-| | NVIDIA card with 8 GB | No graphics card |
-|---|---|---|
-| Simple question | 2 to 10 seconds | about a minute |
-| "Why" or multi-step question | about 30 seconds | several minutes |
-| Health scan, about 150 tags over 7 days | about 40 seconds | 6 to 7 minutes |
-
-The times with a card, and both scan times, were measured on demo data on a desktop PC with an RTX 3070.
-The other times without a card are estimates. The first question after starting takes longer, because the
+How long answers take with gpt-oss-20b has not been measured yet. The model reads about 3.6 billion
+of its 21 billion parameters per word, so on a recent laptop processor expect roughly tens of seconds for
+a simple question and minutes for "why" questions and health scans. `Check PlantAI.cmd` shows this PC's
+speed. The first question after starting takes longer, because the
 model is still loading. Reading from a real PI server takes extra time, mostly the
 first time you ask about a period.
 
@@ -140,14 +120,12 @@ reports.
 
 | What you see | What to do |
 |---|---|
-| GitHub shows "404" | Sign in with the account that can open this repository |
-| "... is not in this folder" | A download is missing. Put every file in the same folder and run `UNPACK.cmd` again |
-| "The model is damaged" | Download the `PlantAI-model` parts again. The message gives the right size |
-| "blocked by your administrator" | A company rule, which only IT can change. Ask them to allow `runtime\python\python.exe`, `runtime\python\pythonw.exe`, `runtime\ollama\ollama.exe` and the files in `runtime\ollama\lib` |
-| Unpacking fails | Check the free disk space, or try another folder: `UNPACK.cmd D:\Tools` |
+| "The model file ... is not in" | The zip was not unzipped completely. Check the free disk space and unzip again |
+| "blocked by your administrator", or the check says Windows blocked the model server | A company rule (or Smart App Control on a home PC) that only lets signed programs run. llama.cpp's files are not signed, so only IT can allow `runtime\llama\llama-server.exe` and the `.dll` files next to it |
+| Unzipping fails | Check the free disk space, or try `tar -xf` (step 2) |
 | Nothing opens | Use `Start PlantChat in the browser.cmd`. The reason is in `runtime\plantchat-error.log` |
-| The dot at the bottom stays off green | See `runtime\ollama-server.log` |
-| Answers are slow | Close other programs that use the graphics card, then run the speed check below. If it says "on the processor" on a PC with an NVIDIA card, ask IT to update the card's driver |
+| The dot at the bottom stays off green | See `runtime\llama-server.log` |
+| Answers are slow | On the processor that is expected: simple questions take tens of seconds, "why" questions minutes. Close other heavy programs and run `Check PlantAI.cmd` for the speed |
 | **Demo data** at work | Hover over it for the reason, or run **Test connection** on the Data source page |
 | *Could not load the PI AF SDK* | Ask IT for PI AF Client |
 | *PI refused this Windows account* | Ask the PI admin for read access (a PI mapping) for your account |
@@ -155,18 +133,13 @@ reports.
 | *not in this laptop's list of known servers* | Add the server in PI System Explorer (File > Connections) |
 | Times are off by hours | Set the plant's time zone on the Data source page |
 
-The speed check, from a Command Prompt in the `PlantAI` folder:
-
-```
-runtime\python\python.exe setup\check_package.py
-```
+The speed check is `Check PlantAI.cmd` (the same as `runtime\python\python.exe setup\check_package.py`).
 
 ## Update or remove
 
-- **Update:** close PlantChat, download the new `PlantAI-app.zip` and `UNPACK.cmd`, and run `UNPACK.cmd`.
-  The model is not needed again, and your circuits and settings stay.
-- **Remove:** delete the `PlantAI` folder. You can also delete `C:\Users\<you>\.ollama`, which holds a
-  small key file, if you don't use Ollama for anything else.
+- **Update:** close PlantChat and unzip a newer zip over the folder. Your circuits (`PlantData\circuits`,
+  `PlantData\local`) and `*.local.yaml` files are not in the zip, so they stay.
+- **Remove:** delete the `PlantAI` folder. Nothing else was installed.
 
 ## Your data stays on the PC
 
@@ -180,6 +153,6 @@ so treat them that way when you share them.
 |---|---|
 | [PlantChat/README.md](PlantChat/README.md) | every feature, the Plant builder, changing the model |
 | [WORK_SETUP.md](WORK_SETUP.md) | all PI settings and how PI data is read |
-| [WORK_PACKAGE.md](WORK_PACKAGE.md) | what is in the package and how to build a new one |
+| [WORK_PACKAGE.md](WORK_PACKAGE.md) | what is in the zip and how to make a new one |
 | [setup/README.md](setup/README.md) | running from the source code on a PC where you can install things |
 | [PlantData/README.md](PlantData/README.md) | the data layer and the demo data |

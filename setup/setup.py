@@ -3,22 +3,20 @@ One-time setup of the project folder, so PlantChat runs from this folder alone.
 
     Setup.cmd                          (double-click; same as: python setup/setup.py)
     python setup/setup.py --from E:\\PlantAI      take the model from a USB stick / another copy
-    python setup/setup.py --ollama-zip C:\\Downloads\\ollama-windows-amd64.zip
+    python setup/setup.py --portable-python      also put a complete Python in runtime/python (for the work zip)
 
 What it does (each step is skipped when already done, so it is safe to run again):
   1. Python packages: makes .venv and installs the requirements
-     (offline from wheels/ when that folder is there, as in an offline bundle).
-  2. Model server: a portable Ollama in runtime/ollama (no install, no admin rights).
-     Downloads only the parts this PC needs (~50 MB download on a laptop without an NVIDIA GPU).
-  3. Model weights: into models/ollama (~5 GB). Taken from, in this order:
-     --from <folder>, an Ollama already installed on this PC, or a download.
+     (offline from wheels/ when that folder is there).
+  2. Model server: llama.cpp's llama-server in runtime/llama (CPU build, ~30 MB; no install, no admin
+     rights), and with an NVIDIA card also the CUDA build in runtime/llama-cuda (~780 MB).
+  3. Model weights: models/gpt-oss-20b-MXFP4.gguf (12.1 GB), from --from <folder> or a download.
   4. Check: starts the server, loads the model and asks it one short question.
 
-Standard library only: it runs with any Python 3.10+ before the venv exists.
+The downloads themselves are in setup/fetch.py. Standard library only: it runs with any Python 3.10+.
 """
 
 import argparse
-import io
 import json
 import os
 import re
@@ -26,17 +24,14 @@ import shutil
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.request
-import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "PlantChat"))
+sys.path[:0] = [str(ROOT / "PlantChat"), str(ROOT / "setup")]
+import fetch  # noqa: E402
 import model_server as ms  # noqa: E402
 
-OLLAMA_VERSION = "v0.40.22"      # tested; --ollama-version latest takes the newest
-OLLAMA_ZIP = "https://github.com/ollama/ollama/releases/{}/ollama-windows-amd64.zip"
 REQUIREMENTS = [ROOT / "PlantData" / "requirements.txt", ROOT / "PlantChat" / "requirements.txt"]
 WHEELS = ROOT / "wheels"
 VENV = ROOT / ".venv"
@@ -96,215 +91,59 @@ def setup_python():
     say("  packages ready")
 
 
-# ---------------------------------------------------------------- 2. model server (portable Ollama)
-
-class HTTPRange(io.RawIOBase):
-    """A remote file read with HTTP range requests, so zipfile can pull single members out of it."""
-
-    def __init__(self, url):
-        resp = urllib.request.urlopen(urllib.request.Request(url, headers={"Range": "bytes=0-0"}), timeout=60)
-        if resp.status != 206:
-            raise OSError("the server does not support partial downloads")
-        self.url = resp.geturl()                     # the final (redirected) address
-        self.size = int(resp.headers["Content-Range"].split("/")[1])
-        self.pos = 0
-        self.fetched = 0
-
-    def readable(self):
-        return True
-
-    def seekable(self):
-        return True
-
-    def tell(self):
-        return self.pos
-
-    def seek(self, offset, whence=0):
-        self.pos = offset if whence == 0 else self.pos + offset if whence == 1 else self.size + offset
-        return self.pos
-
-    def readinto(self, buf):
-        n = min(len(buf), self.size - self.pos)
-        if n <= 0:
-            return 0
-        req = urllib.request.Request(self.url, headers={"Range": f"bytes={self.pos}-{self.pos + n - 1}"})
-        data = urllib.request.urlopen(req, timeout=120).read()
-        buf[:len(data)] = data
-        self.pos += len(data)
-        self.fetched += len(data)
-        return len(data)
-
-
-def nvidia_cuda_major():
-    """The CUDA version the NVIDIA driver supports (12, 13...), or None without an NVIDIA GPU."""
-    smi = shutil.which("nvidia-smi")
-    if not smi:
-        return None
-    try:
-        out = subprocess.run([smi], capture_output=True, text=True, timeout=20).stdout
-    except Exception:
-        return None
-    m = re.search(r"CUDA Version:\s*(\d+)", out)
-    return int(m.group(1)) if m else None
-
-
-def wanted_member(name, gpu):
-    """Which files of the Ollama zip to unpack: drop the GPU libraries that this PC cannot use."""
-    m = re.match(r"lib/ollama/(cuda_v\d+|rocm)/", name)
-    if not m:
-        return True
-    return gpu is not None and m.group(1) == f"cuda_v{12 if gpu < 13 else 13}"
-
-
-def extract(zf, dest, gpu):
-    members = [i for i in zf.infolist() if not i.is_dir() and wanted_member(i.filename, gpu)]
-    total = sum(i.file_size for i in members)
-    say(f"  unpacking {len(members)} files ({total / 2**20:.0f} MB)")
-    done = 0
-    for i in members:
-        target = dest / i.filename
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with zf.open(i) as src, open(target, "wb") as out:
-            shutil.copyfileobj(src, out, 8 << 20)
-        done += i.file_size
-        if i.file_size > 20 << 20:
-            say(f"    {i.filename} ({done * 100 // max(total, 1)}%)")
-
-
-def setup_runtime(args):
-    exe = ms.RUNTIME_DIR / ms.EXE
-    if exe.exists() and not args.reinstall_runtime:
-        say(f"  already there: {exe}")
-        return
-    if os.name != "nt" and not args.ollama_zip:
-        found = shutil.which("ollama")
-        if found:
-            say(f"  not Windows: using the installed {found}")
-            return
-        raise SystemExit("  On Linux/macOS install Ollama (https://ollama.com); the app then starts it with this "
-                         "folder's model store.")
-    gpu = None if args.cpu_only else nvidia_cuda_major()
-    say("  NVIDIA GPU found (CUDA %s): keeping its GPU libraries" % gpu if gpu else
-        "  no NVIDIA GPU: the model runs on the CPU, GPU libraries are left out")
-    tmp = ms.RUNTIME_DIR.with_name("ollama.partial")
-    shutil.rmtree(tmp, ignore_errors=True)
-    tmp.mkdir(parents=True)
-    if args.ollama_zip:
-        say(f"  from {args.ollama_zip}")
-        with zipfile.ZipFile(args.ollama_zip) as zf:
-            extract(zf, tmp, gpu)
-    else:
-        url = OLLAMA_ZIP.format("latest/download" if args.ollama_version == "latest"
-                                else f"download/{args.ollama_version}")
-        say(f"  Ollama {args.ollama_version} from {url}")
-        try:
-            remote = HTTPRange(url)
-            with zipfile.ZipFile(io.BufferedReader(remote, buffer_size=8 << 20)) as zf:
-                extract(zf, tmp, gpu)
-            say(f"  downloaded {remote.fetched / 2**20:.0f} MB of the {remote.size / 2**20:.0f} MB zip")
-        except OSError as exc:
-            if "partial downloads" not in str(exc):
-                raise SystemExit(f"  Download failed ({exc}).\n  If the network blocks GitHub, download {url}\n"
-                                 f"  in a browser and run:  Setup.cmd --ollama-zip <the zip>")
-            whole = ms.RUNTIME_DIR.parent / "ollama-windows-amd64.zip"
-            say("  the network does not allow partial downloads: getting the whole zip (~1.8 GB)")
-            urllib.request.urlretrieve(url, whole)
-            with zipfile.ZipFile(whole) as zf:
-                extract(zf, tmp, gpu)
-            whole.unlink()
-    shutil.rmtree(ms.RUNTIME_DIR, ignore_errors=True)
-    os.replace(tmp, ms.RUNTIME_DIR)
-    say(f"  ready: {exe}")
-
-
 # ---------------------------------------------------------------- 3. model weights
 
-def candidate_stores(src):
-    """Model stores inside a folder the user points at: a project copy, a bundle, or an Ollama store."""
-    src = Path(src)
-    return [p for p in (src / "models" / "ollama", src / "PlantAI" / "models" / "ollama", src / "models", src)
-            if (p / "manifests").is_dir()]
-
-
-def pull(server, model):
-    """Download the model through the project's own server (resumes if stopped)."""
-    req = urllib.request.Request(server.url + "/api/pull", data=json.dumps({"model": model}).encode(),
-                                 headers={"Content-Type": "application/json"})
-    last = 0
-    with urllib.request.urlopen(req, timeout=3600) as resp:
-        for line in resp:
-            msg = json.loads(line)
-            if msg.get("error"):
-                raise RuntimeError(msg["error"])
-            if msg.get("total") and msg.get("completed") is not None:
-                if time.time() - last > 5:
-                    last = time.time()
-                    say(f"    {msg['status']}: {gb(msg['completed'])} of {gb(msg['total'])}")
-            elif msg.get("status"):
-                say(f"    {msg['status']}")
-
-
 def setup_model(args, server):
-    dest = server.models_dir
-    model = server.model
-    if ms.has_model(dest, model):
-        say(f"  already there: {model} in {dest} ({gb(ms.model_size(dest, model))})")
+    dest = server.model_file
+    known = dest.name == fetch.MODEL["file"]
+    if dest.is_file() and (not known or dest.stat().st_size == fetch.MODEL["size"]):
+        say(f"  already there: {dest} ({gb(dest.stat().st_size)})")
         return
-    stores = []
     if args.source:
-        stores = candidate_stores(args.source)
-        if not stores:
-            raise SystemExit(f"  No Ollama model store in {args.source} (looked for models/ollama/manifests)")
-    stores += [] if args.no_reuse else ms.installed_stores()
-    for store in stores:
-        if ms.has_model(store, model):
-            say(f"  copying {model} ({gb(ms.model_size(store, model))}) from {store}")
-            ms.copy_model(store, dest, model, progress=say)
-            say("  done")
-            return
-    say(f"  downloading {model} (~5 GB) from the Ollama library; it resumes if interrupted")
-    server.start()
-    try:
-        pull(server, model)
-    except Exception as exc:
-        raise SystemExit(f"  Download failed: {exc}\n"
-                         "  If the network blocks it, build an offline bundle at home (setup/make_bundle.py)\n"
-                         "  or copy the model with:  Setup.cmd --from <folder with models\\ollama>")
-    say("  done")
+        src = next((p for p in (Path(args.source) / "models" / dest.name, Path(args.source) / "PlantAI" / "models" / dest.name,
+                                Path(args.source) / dest.name) if p.is_file()), None)
+        if src is None:
+            raise SystemExit(f"  {dest.name} is not in {args.source} (looked in models\\ too)")
+        say(f"  copying {src} ({gb(src.stat().st_size)})")
+        tmp = dest.with_name(dest.name + ".copying")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dest)
+        return
+    if dest.name != fetch.MODEL["file"]:
+        raise SystemExit(f"  {dest} is missing, and setup/fetch.py only knows how to download {fetch.MODEL['file']}")
+    say(f"  downloading {dest.name} ({gb(fetch.MODEL['size'])}); it goes on where it stopped if interrupted")
+    fetch.fetch_model()
 
 
 # ---------------------------------------------------------------- 4. check
 
+def ask(url, question, max_tokens=200, effort="low"):
+    body = {"messages": [{"role": "user", "content": question}], "max_tokens": max_tokens, "stream": False,
+            "chat_template_kwargs": {"reasoning_effort": effort}}
+    req = urllib.request.Request(url + "/v1/chat/completions", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=1200) as resp:
+        return json.loads(resp.read())
+
+
 def check(server):
     url = server.start()
-    names = ms.listed_models(url)
-    if not any(n == server.model for n in names):
-        raise SystemExit(f"  The server does not list {server.model} (it has: {names})")
-    say(f"  {server.model} listed by the server at {url}; loading it and asking one question...")
+    say(f"  server answers at {url}; loading the model (a minute or two) and asking one question...")
     t = time.time()
-    body = {"model": server.model, "prompt": "Reply with the single word OK.", "stream": False, "think": False,
-            "options": {"num_predict": 8, "num_ctx": 2048}, "keep_alive": 0}
-    req = urllib.request.Request(url + "/api/generate", data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=900) as resp:
-            reply = json.loads(resp.read())
-    except urllib.error.HTTPError as exc:
-        raise SystemExit(f"  The model did not load: {exc.read().decode('utf-8', 'replace')[:300]}\n"
-                         f"  Server log: {ms.LOG_FILE}. A damaged copy is fixed by deleting models\\ollama "
-                         "and running Setup.cmd again.")
-    say(f"  model answered {reply.get('response', '').strip()!r} in {time.time() - t:.0f} s")
+    ms.wait_ready(url, 900)
+    reply = ask(url, "Reply with the single word OK.")
+    text = (reply["choices"][0]["message"].get("content") or "").strip()
+    speed = (reply.get("timings") or {}).get("predicted_per_second")
+    say(f"  model answered {text!r} after {time.time() - t:.0f} s" + (f" ({speed:.0f} tokens a second)" if speed else ""))
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--from", dest="source", help="folder to copy the model from (USB stick, another PlantAI copy, "
-                                                  "an Ollama models folder)")
-    ap.add_argument("--ollama-zip", help="use this ollama-windows-amd64.zip instead of downloading it")
-    ap.add_argument("--ollama-version", default=OLLAMA_VERSION, help=f"Ollama release (default {OLLAMA_VERSION}, or latest)")
-    ap.add_argument("--cpu-only", action="store_true", help="leave out the NVIDIA GPU libraries")
-    ap.add_argument("--reinstall-runtime", action="store_true", help="unpack the model server again")
-    ap.add_argument("--no-reuse", action="store_true", help="don't copy the model from an Ollama installed on this PC")
+    ap.add_argument("--from", dest="source", help="folder to copy the model from (USB stick, another PlantAI copy)")
+    ap.add_argument("--cpu-only", action="store_true", help="don't get the NVIDIA CUDA build of llama-server")
+    ap.add_argument("--portable-python", action="store_true",
+                    help="also a complete Python with every package in runtime/python (for a PC without Python)")
     ap.add_argument("--skip-python", action="store_true", help="don't touch .venv")
     ap.add_argument("--skip-check", action="store_true", help="don't load the model at the end")
     args = ap.parse_args(argv)
@@ -315,11 +154,17 @@ def main(argv=None):
         say("  skipped")
     else:
         setup_python()
+    if args.portable_python:
+        say("  portable Python in runtime\\python")
+        fetch.fetch_python()
     server = ms.ModelServer(dict(load_llm_config(), server="bundled"))
     try:
-        step(2, "Model server (portable Ollama, in runtime\\ollama)")
-        setup_runtime(args)
-        step(3, f"Model weights ({server.model}, in models\\ollama)")
+        step(2, "Model server (llama-server, in runtime\\llama)")
+        fetch.fetch_llama("llama")
+        if not args.cpu_only and ms.gpu_memory_gb() > 0:
+            say("  NVIDIA card found: also the CUDA build (runtime\\llama-cuda)")
+            fetch.fetch_llama("cuda")
+        step(3, f"Model weights ({server.model_file.name}, in models)")
         setup_model(args, server)
         step(4, "Check")
         if args.skip_check:

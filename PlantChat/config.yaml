@@ -18,24 +18,25 @@ circuits_dir: ../PlantData/circuits
 reports_dir: reports
 
 llm:
-  provider: ollama
-  model: qwen3:8b            # any Ollama model with tool calling, e.g. llama3.1:8b, qwen3:14b
-  server: auto               # auto = the model copy inside the project folder (runtime/ + models/, made by
-                             # Setup.cmd), started and stopped with the app; without that copy, our own server
-                             # on the program and model of an Ollama installed on the PC; without a model there,
-                             # the Ollama at url. bundled = always the project copy. external = only url.
-  bundled_port: 11435        # our server's own port, so it never clashes with an installed Ollama
-  server_env:                # settings for our server: a compact cache, so the model fits an 8 GB GPU or less RAM
-    OLLAMA_FLASH_ATTENTION: "1"
-    OLLAMA_KV_CACHE_TYPE: q8_0
-    OLLAMA_NO_CLOUD: "1"     # nothing leaves this PC: Ollama's own online features stay off
-  url: http://localhost:11434   # an Ollama installed on the PC (server: external, or auto without the project copy)
-  temperature: 0.2
-  think: auto                # auto = think on complex questions only; true = always; false = never
-  num_ctx: auto              # auto = 16384, which fits an 8 GB GPU next to the model (7x faster answers on an
-                             # RTX 3070 than 32768); 32768 on a GPU of 12 GB or more. Or a number, at most 32768.
-  num_predict: -1            # -1 = no cap: the model may think until the context is full
-  timeout: 900               # seconds to wait for one model reply (thinking can take minutes)
+  provider: llamacpp         # llama.cpp's llama-server (OpenAI-compatible); or ollama for an installed Ollama
+  model: gpt-oss-20b         # the name shown in the app and in reports
+  model_file: gpt-oss-20b-MXFP4.gguf   # in models/ (setup/fetch.py downloads it), or a full path
+  server: auto               # auto = the project's own llama-server (runtime/llama + models/, made by Setup.cmd),
+                             # started and stopped with the app; without them, the server at url.
+                             # bundled = always the project's own. external = only url.
+  bundled_port: 11435        # our server's own port
+  gpu: auto                  # auto = the CUDA build (runtime/llama-cuda) when it is there and the PC has an
+                             # NVIDIA card, else the CPU build; or cpu, cuda
+  server_args: []            # extra llama-server options, e.g. ["--threads", "8"]
+  url: http://localhost:8080 # another OpenAI-compatible server (server: external, or auto without the project copy)
+  temperature: 1.0           # OpenAI's recommended sampling for gpt-oss (temperature 1.0, top_p 1.0)
+  think: auto                # auto = more reasoning on complex questions only; true = always; false = never
+  reasoning_effort:          # gpt-oss always reasons; this is how much (low, medium, high)
+    on: medium
+    off: low
+  num_ctx: auto              # auto = 16384, or 32768 on a GPU of 12 GB or more. Or a number.
+  num_predict: -1            # -1 = no cap on the reply's length
+  timeout: 900               # seconds to wait for one model reply (on a processor without a GPU this can be minutes)
 
 agent:
   mode: auto                 # auto = quick path for simple questions, chained steps + thinking for complex

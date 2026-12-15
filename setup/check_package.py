@@ -1,5 +1,5 @@
 """
-Check a work package on the PC it runs on (UNPACK.cmd runs this; run it again any time):
+Check the PlantAI folder on the PC it runs on ("Check PlantAI.cmd" runs this; run it again any time):
 
     runtime\\python\\python.exe setup\\check_package.py
 
@@ -49,33 +49,29 @@ def main():
     cfg = load_config()["llm"]
     print(f"  Python {sys.version.split()[0]} in {sys.prefix}")
     gpu = ms.gpu_memory_gb()
-    ctx = ms.pick_num_ctx(cfg.get("num_ctx"), gpu)
     print(f"  Graphics card: {'NVIDIA, %.0f GB' % gpu if gpu else 'no NVIDIA card found, the model runs on the processor'}")
     srv = ms.ModelServer(dict(cfg, server="bundled", bundled_port=int(cfg.get("bundled_port", 11435)) + 2))
     if srv.problem():
         print("  PROBLEM:", srv.problem())
         return 1
+    print(f"  Model server: {ms.find_runtime(cfg.get('gpu', 'auto'))}")
     try:
         url = srv.start()
         t = time.time()
-        out = call(url + "/api/generate", {"model": srv.model, "stream": False, "think": False,
-                                           "prompt": "In about 80 words, what does a roll compactor do?",
-                                           "options": {"num_ctx": ctx, "num_predict": 120}})
-        speed = out["eval_count"] / max(out["eval_duration"] / 1e9, 1e-6)
-        loaded = call(url + "/api/ps")["models"]
-        share = loaded[0]["size_vram"] / max(loaded[0]["size"], 1) if loaded else 0
-        print(f"  The model answered in {time.time() - t:.0f} s (the first answer includes loading it)")
-        print(f"  Speed: {speed:.0f} tokens a second, "
-              + (f"{100 * share:.0f}% of the model on the graphics card" if share > 0.01 else "on the processor"))
-        if gpu and share < 0.01:
-            print("  NOTE: the card is not used. Update its driver, or see runtime\\ollama-server.log.")
-        elif gpu and share < 0.95:
-            print("  NOTE: part of the model did not fit on the card. Closing other programs that use it makes answers faster.")
-        elif not gpu:
-            print("  NOTE: without a graphics card simple questions take about a minute and 'why' questions several.")
+        ms.wait_ready(url, 900)
+        print(f"  The model loaded in {time.time() - t:.0f} s")
+        t = time.time()
+        out = call(url + "/v1/chat/completions", {
+            "messages": [{"role": "user", "content": "In about 80 words, what does a roll compactor do?"}],
+            "max_tokens": 400, "chat_template_kwargs": {"reasoning_effort": "low"}})
+        speed = (out.get("timings") or {}).get("predicted_per_second") or 0
+        print(f"  It answered in {time.time() - t:.0f} s, {speed:.0f} tokens a second"
+              + (" (on the graphics card)" if "cuda" in str(ms.find_runtime(cfg.get("gpu", "auto"))) else " (on the processor)"))
+        if not gpu and speed and speed < 5:
+            print("  NOTE: that is slow. Close other programs; answers that need several steps will take minutes.")
     except Exception as exc:
         print(f"  PROBLEM: {type(exc).__name__}: {exc}")
-        print(f"  If Windows or company rules blocked ollama.exe, IT has to allow it. Log: {ms.LOG_FILE}")
+        print(f"  If Windows or company rules blocked llama-server.exe, IT has to allow it. Log: {ms.LOG_FILE}")
         return 1
     finally:
         srv.stop()

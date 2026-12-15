@@ -78,7 +78,7 @@ def build(config_path=HERE / "config.yaml", plant_file=None, background=False):
     link = DataLink(ds_config, toolbox)       # auto: PI when this PC reaches it, else the demo data
     link.start(background)
     cfg["datalink"] = link
-    server = ModelServer(cfg["llm"])          # the project's own model copy, or an installed Ollama
+    server = ModelServer(cfg["llm"])          # the project's own llama-server, or the server at llm.url
     llm = make_llm(dict(cfg["llm"], url=server.url))
     llm.server = server
     cfg["reports_path"] = (Path(config_path).parent / cfg.get("reports_dir", "reports")).resolve()
@@ -406,7 +406,7 @@ def start_server(agent, host, port, reports=None, circuits=None, link=None):
 
 
 def start_model(llm):
-    """Start the project's own model server if that is the one in use (no-op for an installed Ollama)."""
+    """Start the project's own model server if that is the one in use (no-op for an external server)."""
     server = getattr(llm, "server", None)
     if server is not None:
         if server.problem():

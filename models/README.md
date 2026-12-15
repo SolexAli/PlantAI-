@@ -1,9 +1,9 @@
 # models/
 
-The AI model's weights live here, inside the project folder: `models/ollama/` is the model
-store of the project's own model server (Ollama's `OLLAMA_MODELS`), with `manifests/` and
-`blobs/`. Qwen3 8B Q4 is about 5 GB.
+The AI model's weights live here, inside the project folder: `gpt-oss-20b-MXFP4.gguf`
+(OpenAI gpt-oss-20b, 12.1 GB, Apache 2.0), run by `runtime\llama\llama-server.exe`.
 
-Git does not hold it (GitHub refuses files over 100 MB). Double-click `Setup.cmd` in the
-project folder once to fill it: it copies the model from an Ollama already on the PC,
-from a USB stick (`Setup.cmd --from E:\PlantAI`) or downloads it. See `setup/README.md`.
+Git does not hold it (GitHub refuses files over 100 MB). `Setup.cmd`, or
+`python setup\fetch.py`, downloads it from Hugging Face (ggml-org/gpt-oss-20b-GGUF) and checks
+its sha256. Another .gguf works too: put it here and set `llm.model_file` in
+`PlantChat\config.local.yaml`.

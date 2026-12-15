@@ -2,124 +2,52 @@
 The project's own copy of the AI model: find it, start it with the app, stop it on close.
 
 The model and the program that runs it live inside the project folder, so the folder works on
-its own (no Ollama install, nothing in the user profile):
+its own (nothing installed, nothing in the user profile, no admin rights):
 
-    runtime/ollama/ollama.exe        the model server (portable Ollama, unpacked by Setup.cmd)
-    models/ollama/                   its model store (OLLAMA_MODELS): manifests/ + blobs/
+    runtime/llama/llama-server.exe        llama.cpp's server, CPU build (runs on any x64 PC)
+    runtime/llama-cuda/llama-server.exe   the same with NVIDIA CUDA (optional; used when the PC has an NVIDIA card)
+    models/gpt-oss-20b-MXFP4.gguf         the weights (OpenAI gpt-oss-20b, 12.1 GB)
 
-Neither folder is in git (the weights are ~5 GB, over GitHub's limits); Setup.cmd fills them
-once, by download, by copying from an Ollama already on this PC, or from an offline bundle.
-See setup/README.md.
+Neither folder is in git (the weights are over GitHub's limits); setup/fetch.py (Setup.cmd) fills them.
 
 config.yaml, llm section:
-    server: auto       auto     = use the project copy when it is there; else start our own server from the Ollama
-                                  program and model already on the PC (nothing is copied; the server_env settings
-                                  apply, which an already running Ollama would ignore); else the Ollama at url
-                       bundled  = always the project copy (error if Setup.cmd has not run)
-                       external = never start anything, only talk to url
-    url:               an Ollama installed on the PC, e.g. http://localhost:11434
-    bundled_port:      port of the project's own server (11435, so it never clashes with an installed Ollama)
-    server_env:        extra settings for the project's server, e.g. OLLAMA_KV_CACHE_TYPE: q8_0
+    model:          the name the app shows and sends (any text; llama-server serves one model)
+    model_file:     the .gguf in models/ (or a full path)
+    server:         auto     = start the project's llama-server when runtime/ and the model file are there, else url
+                    bundled  = always the project's own (error if they are missing)
+                    external = never start anything, only talk to url (any OpenAI-compatible server)
+    url:            the external server, e.g. http://localhost:8080
+    bundled_port:   port of the project's own server (11435)
+    gpu:            auto = the CUDA build when it is there and the PC has an NVIDIA card; cpu; cuda
+    server_args:    extra llama-server options, e.g. ["--threads", "8"]
 
-Only the standard library, so setup/setup.py can use it before the venv exists.
+Only the standard library, so setup/ can use it before any packages are installed.
 """
 
 import atexit
-import json
 import os
 import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent          # the project folder
-RUNTIME_DIR = ROOT / "runtime" / "ollama"
-MODELS_DIR = ROOT / "models" / "ollama"
-LOG_FILE = ROOT / "runtime" / "ollama-server.log"
-EXE = "ollama.exe" if os.name == "nt" else "ollama"
-DEFAULT_REGISTRY = "registry.ollama.ai"
+RUNTIME_DIR = ROOT / "runtime" / "llama"
+CUDA_DIR = ROOT / "runtime" / "llama-cuda"
+MODELS_DIR = ROOT / "models"
+LOG_FILE = ROOT / "runtime" / "llama-server.log"
+EXE = "llama-server.exe" if os.name == "nt" else "llama-server"
+DEFAULT_MODEL_FILE = "gpt-oss-20b-MXFP4.gguf"
 
 
 class ModelServerError(RuntimeError):
     pass
 
 
-# ---------------------------------------------------------------- the model store (manifests + blobs)
-
-def manifest_path(models_dir, model):
-    """Where an Ollama store keeps the manifest of a model name such as 'qwen3:8b' or 'user/name:tag'."""
-    name, _, tag = model.partition(":")
-    tag = tag or "latest"
-    parts = name.split("/")
-    if len(parts) == 1:
-        parts = [DEFAULT_REGISTRY, "library", parts[0]]
-    elif len(parts) == 2:
-        parts = [DEFAULT_REGISTRY] + parts
-    return Path(models_dir, "manifests", *parts, tag)
-
-
-def blob_path(models_dir, digest):
-    return Path(models_dir, "blobs", digest.replace(":", "-"))
-
-
-def model_files(models_dir, model):
-    """The manifest and every blob of a model, or None if the store does not hold it complete."""
-    man = manifest_path(models_dir, model)
-    if not man.is_file():
-        return None
-    try:
-        data = json.loads(man.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    digests = [layer["digest"] for layer in data.get("layers", [])]
-    if data.get("config", {}).get("digest"):
-        digests.append(data["config"]["digest"])
-    blobs = [blob_path(models_dir, d) for d in digests]
-    if not all(b.is_file() for b in blobs):
-        return None
-    return [man] + blobs
-
-
-def has_model(models_dir, model):
-    return model_files(models_dir, model) is not None
-
-
-def model_size(models_dir, model):
-    files = model_files(models_dir, model) or []
-    return sum(f.stat().st_size for f in files)
-
-
-def copy_model(src_dir, dst_dir, model, progress=print):
-    """Copy one model (manifest + blobs) from one Ollama store into another. Skips blobs already there."""
-    files = model_files(src_dir, model)
-    if files is None:
-        raise ModelServerError(f"{model} is not (completely) in {src_dir}")
-    src_dir, dst_dir = Path(src_dir), Path(dst_dir)
-    for f in files[1:] + files[:1]:           # blobs first, manifest last: a half copy is never "there"
-        dst = dst_dir / f.relative_to(src_dir)
-        if dst.is_file() and dst.stat().st_size == f.stat().st_size:
-            continue
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        progress(f"  copying {f.name} ({f.stat().st_size / 2**30:.2f} GB)")
-        tmp = dst.with_name(dst.name + ".partial")
-        shutil.copyfile(f, tmp)
-        os.replace(tmp, dst)
-
-
-def installed_stores():
-    """Model stores of an Ollama installed on this PC (to reuse a model already downloaded there)."""
-    out = []
-    if os.environ.get("OLLAMA_MODELS"):
-        out.append(Path(os.environ["OLLAMA_MODELS"]))
-    out.append(Path.home() / ".ollama" / "models")
-    if os.name != "nt":
-        out.append(Path("/usr/share/ollama/.ollama/models"))
-    return [p for p in out if p.is_dir() and p.resolve() != MODELS_DIR.resolve()]
-
-
-# ---------------------------------------------------------------- the server program
+# ---------------------------------------------------------------- this PC
 
 def gpu_memory_gb():
     """Memory of the biggest NVIDIA GPU in GB, or 0 without one."""
@@ -135,29 +63,37 @@ def gpu_memory_gb():
 
 
 def pick_num_ctx(wanted, gpu_gb=None):
-    """The context size: the number in the config, or for 'auto' what keeps an 8B model fast on this PC.
-    On an 8 GB GPU 32k does not fit next to the model, part of it runs on the CPU and answers take several
-    times longer; without a GPU a big context only costs memory. So 32k needs a GPU of 12 GB or more."""
+    """The context size: the number in the config, or for 'auto' 16384, and 32768 on a GPU of 12 GB or more.
+    Without a GPU a bigger context mostly means longer prompts, which the processor reads slowly."""
     if str(wanted or "auto").lower() != "auto":
         return int(wanted)
     return 32768 if (gpu_memory_gb() if gpu_gb is None else gpu_gb) >= 11.5 else 16384
 
-def find_runtime():
-    """The project's portable Ollama, else one installed on the PC, else None."""
-    exe = RUNTIME_DIR / EXE
-    if exe.is_file():
-        return exe
-    found = shutil.which("ollama")
-    if not found and os.name == "nt":       # the Windows installer's default place
-        guess = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
-        found = str(guess) if guess.is_file() else None
+
+def model_path(cfg, models_dir=MODELS_DIR):
+    name = (cfg or {}).get("model_file") or DEFAULT_MODEL_FILE
+    p = Path(name)
+    return p if p.is_absolute() else Path(models_dir) / p
+
+
+def find_runtime(gpu="auto", gpu_gb=None):
+    """llama-server: the CUDA build when wanted and usable, else the CPU build, else one on PATH, else None."""
+    gpu = str(gpu or "auto").lower()
+    cuda = CUDA_DIR / EXE
+    if cuda.is_file() and (gpu == "cuda" or (gpu == "auto" and (gpu_memory_gb() if gpu_gb is None else gpu_gb) > 0)):
+        return cuda
+    cpu = RUNTIME_DIR / EXE
+    if cpu.is_file():
+        return cpu
+    found = shutil.which("llama-server")
     return Path(found) if found else None
 
 
+# ---------------------------------------------------------------- tie the server's life to the app's
+
 def tie_to_this_process(proc):
-    """Windows: put the server in a job that ends with this app. Ollama runs the model in a child process that
-    would otherwise stay behind, holding the graphics card's memory, when the server is stopped or the app is
-    closed from Task Manager. Returns the job handle (keep it), or None when Windows refuses."""
+    """Windows: put the server in a job that ends with this app, so it never stays behind holding the model's
+    memory when the app is closed from Task Manager. Returns the job handle (keep it), or None."""
     if os.name != "nt":
         return None
     import ctypes
@@ -199,66 +135,82 @@ def close_job(job):
         k.CloseHandle(job)
 
 
-def answers(url, timeout=2):
+# ---------------------------------------------------------------- talking to it
+
+def health(url, timeout=2):
+    """'ready' (model loaded), 'loading', or None when nothing answers."""
     try:
-        with urllib.request.urlopen(url.rstrip("/") + "/api/version", timeout=timeout) as resp:
-            return resp.status == 200
+        with urllib.request.urlopen(url.rstrip("/") + "/health", timeout=timeout) as resp:
+            return "ready" if resp.status == 200 else "loading"
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        return "loading" if exc.code == 503 else None
     except Exception:
-        return False
+        return None
 
 
-def listed_models(url, timeout=5):
-    with urllib.request.urlopen(url.rstrip("/") + "/api/tags", timeout=timeout) as resp:
-        return [m["name"] for m in json.loads(resp.read())["models"]]
+def answers(url, timeout=2):
+    return health(url, timeout) is not None
+
+
+def wait_ready(url, wait=600):
+    """Wait until the server has loaded the model. Raises ModelServerError when it does not."""
+    end = time.time() + wait
+    while time.time() < end:
+        state = health(url, timeout=5)
+        if state == "ready":
+            return
+        if state is None and time.time() > end - wait + 30:
+            raise ModelServerError(f"The model server at {url} stopped answering while loading the model. See {LOG_FILE}")
+        time.sleep(0.5)
+    raise ModelServerError(f"The model server did not finish loading the model within {wait} s. See {LOG_FILE}")
 
 
 class ModelServer:
-    """Decides which Ollama the app talks to, and starts the project's own one when that is the choice."""
+    """Decides which server the app talks to, and starts the project's own llama-server when that is the choice."""
 
-    def __init__(self, llm_cfg, models_dir=MODELS_DIR, runtime=None, stores=None):
-        """stores: model stores of an installed Ollama to look in (default: the ones on this PC)."""
+    def __init__(self, llm_cfg, models_dir=MODELS_DIR, runtime=None):
         self.cfg = llm_cfg or {}
-        self.model = self.cfg.get("model", "qwen3:8b")
+        self.model = self.cfg.get("model", "gpt-oss-20b")
         self.mode = str(self.cfg.get("server", "auto")).lower()
-        self.models_dir = Path(models_dir)
+        self.model_file = model_path(self.cfg, models_dir)
         self.runtime = runtime
         self.port = int(self.cfg.get("bundled_port", 11435))
-        self.proc = self.job = None
+        self.proc = self.job = self.log = None
         if self.mode not in ("auto", "bundled", "external"):
             raise ModelServerError(f"llm.server must be auto, bundled or external, not {self.mode!r}")
-        self.bundled = self.mode == "bundled" or (self.mode == "auto" and has_model(self.models_dir, self.model))
-        self.borrowed = False       # our own server, on the installed Ollama's program and model files
-        if self.mode == "auto" and not self.bundled and (runtime or find_runtime()):
-            store = next((p for p in (installed_stores() if stores is None else stores) if has_model(p, self.model)), None)
-            if store:
-                self.models_dir, self.bundled, self.borrowed = Path(store), True, True
-        self.url = f"http://127.0.0.1:{self.port}" if self.bundled else self.cfg.get("url", "http://localhost:11434")
+        have = self.model_file.is_file() and (runtime or find_runtime(self.cfg.get("gpu", "auto")))
+        self.bundled = self.mode == "bundled" or (self.mode == "auto" and bool(have))
+        self.url = f"http://127.0.0.1:{self.port}" if self.bundled else self.cfg.get("url", "http://localhost:8080")
 
     def describe(self):
-        if self.borrowed:
-            return f"own server at {self.url} on the installed Ollama's model ({self.models_dir})"
         if self.bundled:
-            return f"project copy ({self.models_dir}) at {self.url}"
-        return f"Ollama installed on this PC at {self.url}"
+            return f"project copy ({self.model_file.name}) at {self.url}"
+        return f"external server at {self.url}"
+
+    def command(self, exe):
+        cmd = list(exe) if isinstance(exe, (list, tuple)) else [str(exe)]       # a list: tests use a stand-in
+        cmd += ["--model", str(self.model_file), "--alias", self.model,
+                "--host", "127.0.0.1", "--port", str(self.port),
+                "--ctx-size", str(pick_num_ctx(self.cfg.get("num_ctx", "auto"))),
+                "--parallel", "1",          # one chat at a time: the whole context is for it
+                "--jinja"]                  # the model's own chat template: tool calls and reasoning
+        return cmd + [str(a) for a in (self.cfg.get("server_args") or [])]
 
     def start(self, wait=120):
-        """Make sure the chosen server answers. Starts the project's own one if needed. Returns the url."""
+        """Make sure the chosen server answers (it may still be loading the model). Returns the url."""
         if not self.bundled or answers(self.url):
-            return self.url        # an installed Ollama runs itself; a running project server is reused
-        exe = self.runtime or find_runtime()
+            return self.url          # an external server runs itself; a running project server is reused
+        exe = self.runtime or find_runtime(self.cfg.get("gpu", "auto"))
         if exe is None:
             raise ModelServerError("No model server found. Run Setup.cmd in the project folder "
-                                   "(it puts a portable Ollama in runtime\\ollama).")
-        self.models_dir.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ)
-        env.update({"OLLAMA_HOST": f"127.0.0.1:{self.port}", "OLLAMA_MODELS": str(self.models_dir),
-                    "OLLAMA_NOPRUNE": "1"})
-        env.update({k: str(v) for k, v in (self.cfg.get("server_env") or {}).items()})
+                                   "(it puts llama-server in runtime\\llama).")
+        if not self.model_file.is_file():
+            raise ModelServerError(self.problem())
         LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        self.log = log = open(LOG_FILE, "ab")
+        self.log = open(LOG_FILE, "ab")
         flags = 0x08000000 if os.name == "nt" else 0          # CREATE_NO_WINDOW: no console pops up
-        cmd = list(exe) if isinstance(exe, (list, tuple)) else [str(exe)]     # a list: tests use a stand-in
-        self.proc = subprocess.Popen(cmd + ["serve"], env=env, stdout=log, stderr=subprocess.STDOUT,
+        self.proc = subprocess.Popen(self.command(exe), stdout=self.log, stderr=subprocess.STDOUT,
                                      stdin=subprocess.DEVNULL, creationflags=flags)
         self.job = tie_to_this_process(self.proc)
         atexit.register(self.stop)
@@ -267,29 +219,40 @@ class ModelServer:
             if answers(self.url, timeout=1):
                 return self.url
             if self.proc.poll() is not None:
-                raise ModelServerError(f"The model server stopped at start (exit code {self.proc.returncode}). "
-                                       f"See {LOG_FILE}")
+                raise ModelServerError(self._stopped_message())
             time.sleep(0.3)
         raise ModelServerError(f"The model server did not answer within {wait} s. See {LOG_FILE}")
 
+    def _stopped_message(self):
+        code = self.proc.returncode
+        text = f"The model server stopped at start (exit code {code}). See {LOG_FILE}"
+        if os.name == "nt" and code is not None and (code & 0xFFFFFFFF) in (0xC0E90002, 0xC0000428, 0x800711C7):
+            text += (". Windows blocked it: llama.cpp's files are not signed, and Smart App Control or a company "
+                     "policy (WDAC, AppLocker) only lets signed programs run.")
+        return text
+
     def stop(self):
-        """Stop the server if this app started it (an installed Ollama is left alone)."""
+        """Stop the server if this app started it (an external server is left alone)."""
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
             try:
                 self.proc.wait(10)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
-        close_job(self.job)                        # also ends the model's own process (see tie_to_this_process)
+        close_job(self.job)
         self.proc = self.job = None
-        if getattr(self, "log", None):
+        if self.log:
             self.log.close()
             self.log = None
 
     def problem(self):
-        """A plain hint when the model is missing, else None."""
-        if self.bundled and not has_model(self.models_dir, self.model):
-            return f"Model {self.model} is not in {self.models_dir}. Run Setup.cmd in the project folder."
+        """A plain hint when something is missing, else None."""
+        if not self.bundled:
+            return None
+        if not self.model_file.is_file():
+            return f"The model file {self.model_file.name} is not in {self.model_file.parent}. Run Setup.cmd in the project folder."
+        if not (self.runtime or find_runtime(self.cfg.get("gpu", "auto"))):
+            return f"llama-server is not in {RUNTIME_DIR}. Run Setup.cmd in the project folder."
         return None
 
 
@@ -301,9 +264,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=main.__doc__)
     ap.add_argument("--serve", action="store_true", help="start it and keep it running until Ctrl+C")
     args = ap.parse_args(argv)
-    srv = ModelServer(load_config()["llm"])
+    cfg = load_config()["llm"]
+    srv = ModelServer(cfg)
     print("Model:", srv.model, "|", srv.describe())
-    print("Runtime:", find_runtime() or "none")
+    print("Runtime:", find_runtime(cfg.get("gpu", "auto")) or "none")
     if srv.problem():
         print("Problem:", srv.problem())
     if args.serve:

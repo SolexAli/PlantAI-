@@ -6,7 +6,7 @@ Python resolves names, reads the data and does every calculation. The LLM then
 explains the numbers it was given.
 
 ```
-question ──► LLM (Qwen3 8B in Ollama) ──► tool call (JSON) ──► validate ──► function block ──► DataSource (mock / PI)
+question ──► LLM (gpt-oss-20b in llama-server) ──► tool call (JSON) ──► validate ──► function block ──► DataSource (mock / PI)
                      ▲                                                          │
                      └──────────── numbers (JSON) ◄─────────────────────────────┘     chart ──► chat window
 ```
@@ -14,16 +14,14 @@ question ──► LLM (Qwen3 8B in Ollama) ──► tool call (JSON) ──►
 ## Setup (once)
 
 Double-click `Setup.cmd` in the project folder. It installs the Python packages into `.venv`,
-puts a portable model server in `runtime\ollama` and the model (Qwen3 8B, about 5 GB) in
-`models\ollama`, all inside the project folder, and checks that the model answers. At home it
-copies the `qwen3:8b` you already pulled instead of downloading it again. For a PC whose network
-blocks downloads, build an offline bundle (zip for a USB stick); see [setup/README.md](../setup/README.md).
+puts llama.cpp's `llama-server` in `runtime\llama` and the model (OpenAI gpt-oss-20b, 12.1 GB) in
+`models\`, all inside the project folder, and checks that the model answers. For a PC without
+internet, carry the whole folder over as one zip; see [WORK_PACKAGE.md](../WORK_PACKAGE.md).
 
 Then make sure the mock data exists: `.venv\Scripts\python.exe PlantData\demo\simulate.py`
 
 PlantChat starts the model server when it opens and stops it when it closes. Without the
-project copy it falls back to an installed Ollama at `http://localhost:11434` (`llm.server` in
-`config.yaml`).
+project copy it talks to the OpenAI-compatible server at `llm.url` (`llm.server` in `config.yaml`).
 
 ## Run
 
@@ -214,7 +212,7 @@ Each question first goes through a small router (`planner.route`):
   no thinking, up to 6 rounds. This is the path the stress tests check.
 - **Complex** questions ("what did compactor 2 amps do in the hour before each of its trips",
   "compare this week vs last week", "when was X above 120 A", "which compactor ran hottest",
-  long or multi-part questions) get Qwen3 thinking switched on, up to 12 rounds, and six more
+  long or multi-part questions) get more reasoning (gpt-oss's medium effort instead of low), up to 12 rounds, and six more
   blocks plus `run_plan` and `compute`. If the quick path runs out of rounds, the question is
   asked again in depth automatically. `agent.mode` in `config.yaml` can force either mode.
 
@@ -254,9 +252,9 @@ path, `scan` (`healthscan.py`). The big question is split into small ones, equip
 one `find_stops` on the whole plant, then one `asset_health` per asset in the plant model (or only
 the assets the question names). Findings that only followed another asset's trip or stop, or a
 plant-wide stop, are marked as knock-on effects so one trip doesn't show up as eight problems.
-Then Qwen gets one small prompt per asset that has findings of its own (healthy assets need none)
+Then the model gets one small prompt per asset that has findings of its own (healthy assets need none)
 and one final prompt that combines the notes, most serious first. Each prompt only sees short,
-ready-made findings, which keeps it easy for an 8B model, and a note with a number that isn't in
+ready-made findings, which keeps it easy for a small model, and a note with a number that isn't in
 the findings is replaced by the findings themselves. The thresholds are in `ChainToolbox.HEALTH`.
 Slow drifts that build up over weeks (a weighbelt calibration creeping up, roll wear) can sit
 inside the 7-day baseline and are not reliably caught yet.
@@ -266,14 +264,10 @@ order it ran: `id`, `tool`, `arguments`, `resolved_arguments`, `used_arguments`,
 `plan`, `round`, `ok`, `error`, `result`, `charts`), plus `mode`, `thinking` (per round),
 `tokens` and `plans`.
 
-**Context and memory.** `num_ctx: auto` picks 16384 on a card with less than 12 GB (or none) and
-32768, Qwen3 8B's native context, on a bigger one. On an 8 GB card that is the difference between
-the whole model on the card (about 58 tokens a second on an RTX 3070) and a third of it on the CPU
-(about 8). Thinking has no cap (`num_predict: -1`). The prompt is kept inside the context: older
-questions' tool results are shortened first, then the oldest questions are dropped. PlantChat
-starts its own model server with flash attention and a compact (q8_0) cache, set in `server_env`; an
-Ollama that is already running would ignore those. Other programs that use the card's memory push part of the
-model back to the CPU, so close them if answers get slow.
+**Context and memory.** `num_ctx: auto` picks 16384 (32768 on a GPU of 12 GB or more); it is passed to
+llama-server as `--ctx-size` when PlantChat starts it. Replies have no cap (`num_predict: -1`). The prompt
+is kept inside the context: older questions' tool results are shortened first, then the oldest
+questions are dropped.
 
 **Scorecard.** `python PlantChat/stress/scorecard.py <folder>` asks 57 questions over every feature
 through the real model, marks the answers against the raw data and writes `scorecard.md`. Give ids
@@ -283,8 +277,9 @@ or feature names to run a few, `--regrade` to mark saved answers again.
 
 | File | Purpose |
 |---|---|
-| `config.yaml` | Model, Ollama address, which plant file and data source to use |
-| `llm.py` | The only code that talks to the model. Swap the model in `config.yaml`, or add another adapter |
+| `config.yaml` | Model, model server, which plant file and data source to use |
+| `llm.py` | The only code that talks to the model (llama-server's OpenAI-compatible API; an Ollama adapter too) |
+| `model_server.py` | Finds, starts and stops the project's own llama-server |
 | `agent.py` | The chat loop: system prompt, schema checks on every tool call, errors fed back to the model |
 | `circuits.py` | The list of circuits (plant model files), the active one, new/delete, and "running now" per circuit |
 | `plant.py` | Loads, checks and saves the plant model (semantic layer) and resolves names to tags |
@@ -309,7 +304,8 @@ or feature names to run a few, `--regrade` to mark saved answers again.
 
 ## Trying another model
 
-Any Ollama model with tool calling works: change `llm.model` in `config.yaml`
-(for example `llama3.1:8b`, or `qwen3:14b` which needs partial CPU offload on 8 GB).
-`think: auto` (the default) lets Qwen3 reason on complex questions only; `true` makes it think on
-every question (slower), `false` never.
+Any GGUF model with tool calling that llama.cpp supports works: put the `.gguf` in `models\` and set
+`llm.model_file` (and `llm.model`, the name shown) in `config.local.yaml`. Google's Gemma 4 26B-A4B is
+the closest alternative (also about 4B active parameters, but ~16 GB at 4 bits). gpt-oss always
+reasons; `think: auto` (the default) gives complex questions medium effort and simple ones low
+(`reasoning_effort`), `true` medium on every question (slower), `false` low on every question.
